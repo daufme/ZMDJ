@@ -1,36 +1,21 @@
-/**
- * **合法动作清单** —— 「这个玩家现在能做什么，每件事有哪些合法目标」。
- *
- * 界面上的每个按钮都由这里生成；`engine.ts` 里的 `应用动作` 负责**再校验一次**。
- * 两层是分开的：这里只负责「列出来给玩家看」，那里才是「真的执行」。
- *
- * 为什么要有这一层：卡牌游戏的合法动作是**算出来的**，不是写死的 ——
- * 「能打哪块地」要看时机（304.1）、「能打哪张牌」要看费用与目标（601.2）、
- * 「能移到哪」要看是 702.16 的转移还是 116.2c 授予的移动（两者次数、目的地都不同）。
- * 界面不可能自己算这些，所以全部集中在这里，用和引擎同一组判定函数。
- *
- * ⚠ 这里**不做任何状态修改** —— 纯查询。有副作用就完了（界面刷新一次会调它很多次）。
- */
+
 import type { GameState } from './state.js';
 import { 相对阵地 } from './state.js';
 import type { 阵地, 筛选, 费用步 } from './types.js';
 import { 阵地顺序 } from './types.js';
 import { 解析能力, 有效控制器, 符合筛选 } from './continuous.js';
+import { 目标槽们 } from './engine.js';
 import type { ActivatedAbility } from './types.js';
 import {
   启动费用修正, 有效能力列表,
   能打出领土, 能打出, 候选目标, 能转移, 能移动许可, 转移关键词目标, 许可目标, 转移目标, 可支付数字费用,能发起战斗, 可宣告攻击, 合法攻击对象, 可用启动式能力, 处于通常时机,
   type 时机选项,
-  可支付上限, 实际打出费用, 有词, 能填满所有槽, 展开依赖规格, type 候选 as 引擎候选,
+  可支付上限, 实际打出费用, 有词, 能填满所有槽, 展开目标规格, type 候选 as 引擎候选,
 } from './engine.js';
 import { 费用点数值, 费用点数形状, 牌面费用值, 取费用步, 支付费用 } from './费用.js';
 
 export interface 候选 {
-  /**
-   * `实体` = 牌/实体；`玩家` = 玩家下标；`堆叠项` = **堆叠上的能力**（114.9）。
-   * ⚠ 客户端的「已选」集合只认数字 `uid` —— 所以**能力的 uid 用负数 `-StackItem.id`**：
-   *   既不撞实体的正 uid，也不撞玩家的 0/1。中间层原样传递，只在「列候选」和「收目标」两处转换。
-   */
+  
   类型: '实体' | '玩家' | '堆叠项';
   iid?: number; 玩家?: number; 名称: string; 敌?: boolean;
 }
@@ -39,65 +24,49 @@ export interface 合法动作 {
   种类: '打领土' | '打出' | '启动能力' | '特殊动作' | '发起战斗' | '让过' | '转移';
   iid?: number;
   能力索引?: number;
-  /** 700.2b：启动式能力的模式是**作为进入堆叠的一部分**选的 —— 一个模式一条动作，界面不用再问 */
+  
   模式号?: number | number[];
   模式候选?: { 索引: number; 标签?: string }[];
   模式数量?: { 最小: number; 最大: number };
   标签: string;
-  /** 打领土时打明置还是暗置（304.4a / 304.4b）—— **每条动作自己带着**，界面不用再问 */
+  
   面?: '明置' | '暗置';
-  /** 304.4b：这张牌只能暗置打出（它不是领土牌） */
+  
   必须暗置?: boolean;
   需要阵地?: { 阵地: 阵地; 标签: string }[];
-  /** 换阵地：移到哪个阵地 */
+  
   到?: 阵地;
-  /**
-   * 走**哪条路**换阵地 —— 两者是不同能力，次数与目的地都不同：
-   *   '转移' = 702.16 关键词（只有相邻空阵地）
-   *   '许可' = 116.2c 效应授予的移动（【急行军】，你的任意空阵地）
-   */
+  
   路径?: '转移' | '许可';
- /** 费用里带 {X}（界面强制手动挑地） */
+ 
  是X?: boolean;
- /** 数字费用（手动支付时的需要额） */
+ 
  费用数?: number;
-  /** 601.2f：这张牌的**额外费用**要牺牲一个单位 —— 界面拿它开槽，客户端把选中的 uid 放回 额外牺牲 */
-  /** 601.2f：这个额外费用要牺牲几个（109 现在是 1） */
+  
+  
   额外牺牲数?: number;
   额外牺牲候选?: { iid: number; 名称: string }[];
-  /**
-   * **601.2f 打出的额外费用（通用）**：每种要玩家挑的费用各一项（弃牌 / 牺牲 / 横置其他）。
-   * 支付 / 体力 / 自身体力 不需要挑，不在这里（体力不够时这张牌根本不会列出来）。
-   */
+  
   额外需求?: { 操作: string; 数量: number; 候选: { iid: number; 名称: string }[] }[];
- /** 108.3a：这个**启动式能力**的费用带 {X} —— 界面先问宣告多少，再按 X 开费用槽 */
+ 
  费用X?: boolean;
- 费用步进?: { 偏移: number; 步进: number };   // X 费的可选点数形状（{X}{X} → 步进 2）
-  目标规格?: { 目标名: string; 数量: { 最小: number; 最大: number }; 候选: 候选[];
-    /** 这个槽依赖哪个目标槽（050）；有它时 按锚 给出 锚键→本槽可选键 */
+ 费用步进?: { 偏移: number; 步进: number };     目标规格?: { 目标名: string; 数量: { 最小: number; 最大: number }; 候选: 候选[];
+    
     依赖?: string;
-    按锚?: Record<string, (number | string)[]> }[];
-  /**
-   * **602.1d 启动费用的需求**：每种要玩家挑的费用一项（弃牌 / 牺牲 / 横置其他）。
-   * `数量: 'X'` = 张数等于宣告的 X（108.3a，孙权「弃 X 张」）；支付走支付源槽，不在这里。
-   */
+    按锚?: { 槽: string[]; 映射: Record<string, (number | string)[]> } }[];
+  
   费用需求?: { 操作: string; 数量: number | 'X'; 候选: { iid: number; 名称: string }[] }[];
   攻击对象?: { 标签: string; 种类: '玩家' | '阵地'; 玩家: number; 阵地?: 阵地 }[];
 }
 
-/**
- * 列出这个玩家现在能做的**每一件事**，以及每件事的合法目标。界面按它生成按钮。
- * 纯查询、无副作用（界面刷新一次会调它很多次）。真正的执行在 `应用动作`。
- */
+
 
 export function 列出合法动作(g: GameState, p: number, opts: 时机选项): 合法动作[] {
   const out: 合法动作[] = [];
   const me = g.players[p]!;
-  // 108.9 通常时机
-  const 通常时机 = opts.允许通常时机 && 处于通常时机(g, p);
+    const 通常时机 = opts.允许通常时机 && 处于通常时机(g, p);
 
-  // 116.2c：静止式能力授予的**特殊动作**。不使用堆叠，有优先权即可执行。
-  for (const o of g.战场) {
+    for (const o of g.战场) {
     const abs = 有效能力列表(g, o) as unknown as { 种类?: string; 可执行者?: string; 费用?: { 操作?: string; 点数?: unknown }[]; 标签?: string }[];
     for (let i = 0; i < abs.length; i++) {
       const ab = abs[i]!;
@@ -115,32 +84,19 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
     }
   }
 
-  // 304.1：打出领土要「通常时机」，而通常时机要求堆叠为空（117.1b/117.1c）。
-  // 所以【魏新兵】还在堆叠里时不能打领土，必须等它结算完。
-  if (opts.允许打领土 && g.stack.length === 0) {
+      if (opts.允许打领土 && g.stack.length === 0) {
   for (const o of me.hand) {
-      // ⚠ **明置和暗置各是一条**（304.4a / 304.4b），`面` 直接写在动作里。
-      //   以前领土牌只给一条「打出领土」+ `可暗置: true`，把「明置还是暗置」留给界面**再问一次** ——
-      //   于是领土牌要两步（打出领土 → 选明置/暗置），而非领土牌（走下面那支 + 打出）是一步列完的。
-      //   同一件事两种交互，已经统一：**能打几条就给几条**，界面只管列出来。
-      if (能打出领土(g, p, o, '明置')) {
+                              if (能打出领土(g, p, o, '明置')) {
         out.push({ 种类: '打领土', iid: o.iid, 面: '明置', 标签: '打出领土 ' + o.def.全名 });
       }
-      // 304.4b：不是领土牌也能暗置打出，成为一个暗置领土
-      if (能打出领土(g, p, o, '暗置')) {
+            if (能打出领土(g, p, o, '暗置')) {
         out.push({ 种类: '打领土', iid: o.iid, 面: '暗置', 标签: '暗置打出 ' + o.def.全名 });
       }
     }
   }
 
-  // 换个阵地：特殊动作，不走堆叠、不给优先权（110.5）。
-  // 堆叠非空时不能做（要等结算完），和打领土同一个道理。
-  // ⚠ **两条路各列各的** —— 它们是两种不同的能力（116.2d 转移 / 116.2c 效应授予的移动）：
-  //   次数分开算、目的地也不同（转移只有相邻，许可可以是你任意空阵地）。
-  //   以前合成一条，界面上就分不出玩家想走哪条，次数也会互相吃。
-  if (g.stack.length === 0) {
-    // 战场是共享区域 —— 「你的」= 有效控制器是 p（613.1b 层 2 之后的）
-    for (const u of g.战场) {
+            if (g.stack.length === 0) {
+        for (const u of g.战场) {
       if (有效控制器(g, u) !== p) continue;
       if (能转移(g, p, u)) {
         for (const 到 of 转移关键词目标(g, u)) {
@@ -155,27 +111,21 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
     }
   }
 
-  // 手牌 + 本回合被授权「可从放逐区打出」的牌（045 诸葛亮）
-  const 可打出牌 = [...me.hand, ...g.放逐区.filter((o) =>
+    const 可打出牌 = [...me.hand, ...g.放逐区.filter((o) =>
     (g.本回合可打出 ?? []).some((x) => x.iid === o.iid && x.回合 === g.turn))];
   for (const o of 可打出牌) {
     if (o.def.类别.includes('领土')) continue;
     if (!能打出(g, p, o).ok) continue;
-    // 601.2f：额外费用列表（这里先取出来，下面既用于「付不付得起」也用于开槽）
-  const 额外费们 = (o.def.额外费用 ?? []) as 费用步[];
+      const 额外费们 = (o.def.额外费用 ?? []) as 费用步[];
   const 额外支付 = 额外费们.reduce((n, f) => n + (f.操作 === '支付' ? 费用点数值(f.点数, 0) : 0), 0);
-  // 108.3a：费用带 X 的牌，X 由操控者打出时宣告（最小 0），所以按 0 判它能不能打
-    const 是X = 牌面费用值(o.def.打出费用) === 'X';
-    // 依赖X（095 溅血斩）：候选那一侧的取值 —— 目标的该属性必须等于宣告的 X
-    const X数 = (x: { def: { 打出费用?: unknown } }): number => {
+      const 是X = 牌面费用值(o.def.打出费用) === 'X';
+        const X数 = (x: { def: { 打出费用?: unknown } }): number => {
       const v = 牌面费用值(x.def.打出费用 as never);
-      return typeof v === 'number' ? v : 0;   // 108.3g：带 X 的牌在堆叠外 X 视同 0
-    };
-    // 604：**实际费用**（含费用修正，例如【李典】的加价）—— 客户端照它决定要挑几块地
-    if (!可支付数字费用(g, p, (是X ? 0 : 实际打出费用(g, p, o)) + 额外支付, { 物件: o, 用途: '打出' })) continue;
+      return typeof v === 'number' ? v : 0;       };
+        if (!可支付数字费用(g, p, (是X ? 0 : 实际打出费用(g, p, o)) + 额外支付, { 物件: o, 用途: '打出' })) continue;
     const 目标规格: { 目标名: string; 数量: { 最小: number; 最大: number }; 候选: 候选[];
-      依赖?: string; 按锚?: Record<string, (number | string)[]>;
-      /** 本槽候选的该属性必须等于本牌宣告的 X（095）；候选项带 `需X`，客户端按已选 X 过滤 */
+      按锚?: { 槽: string[]; 映射: Record<string, (number | string)[]> };
+      
       按X?: string }[] = [];
     const 模式 = o.def.能力?.模式;
     const 模式候选: { 索引: number; 标签?: string }[] = [];
@@ -183,7 +133,7 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
     if (模式) {
       for (let i = 0; i < 模式.选项.length; i++) {
         const 项 = 模式.选项[i]!;
-        const specs = 项.目标 ?? [];
+        const specs = 目标槽们(项);
         if (!specs.every((sp) => 候选目标(g, p, sp, o).length >= sp.数量.最小)) continue;
         模式候选.push({ 索引: i, ...(项.标签 ? { 标签: 项.标签 } : {}) });
         for (const sp of specs) {
@@ -201,11 +151,9 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
       if (!模式候选.length) continue;
     }
     let 可行 = true;
-    // ⚠ **一起看**：各槽能不能同时填满（一个物件只能进一个槽）。各查各的会让
-    //   129 貂蝉那种「两个槽条件一样」在只有一个合法物件时被误判成可行。
-    if (!能填满所有槽(g, p, o.def.能力?.目标 ?? [])) 可行 = false;
-    // 依赖槽（050）：候选 = 以每个第一目标为锚的并集；按锚 让客户端只让点配对的那几个
-    const 展开 = 展开依赖规格(g, p, o.def.能力?.目标 ?? [], o);
+    const 目标声明 = o.def.能力?.目标 ?? { 槽: [] };
+    if (!能填满所有槽(g, p, 目标声明)) 可行 = false;
+    const 展开 = 目标声明.槽.length ? 展开目标规格(g, p, 目标声明, o) : [];
     const 转键 = (x: 引擎候选): number | string => x.obj ? x.obj.iid : x.堆叠项 !== undefined ? -x.堆叠项 : '玩家' + x.玩家;
     for (const it of 展开) {
       const spec = it.sp;
@@ -219,48 +167,30 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
         : x.堆叠项 !== undefined ? { 类型: '堆叠项' as const, iid: -x.堆叠项, 名称: '（能力）' }
           : { 类型: '玩家' as const, 玩家: x.玩家!, 名称: g.players[x.玩家!]!.name }),
         ...(spec.标签 ? { 标签: spec.标签 } : {}),
-  ...(spec.依赖 ? { 依赖: spec.依赖 } : {}),
-        ...(spec.依赖X ? { 按X: spec.依赖X } : {}),
-        ...(it.映射 ? { 按锚: Object.fromEntries([...it.映射].map(([k, v]) => [
-            k.startsWith('o') ? Number(k.slice(1)) : k.startsWith('p') ? '玩家' + k.slice(1) : Number(k.slice(1)),
-            v.map(转键)])) } : {}),
+  ...(spec.依赖X ? { 按X: spec.依赖X } : {}),
+        ...(it.映射 ? { 按锚: { 槽: 目标声明.槽.slice(0, 展开.indexOf(it)).filter((x) => x.数量.最小 > 0).map((x) => x.目标名), 映射: Object.fromEntries([...it.映射].map(([k, v]) => [
+            k.split('|').map((x) => x.startsWith('o') ? Number(x.slice(1)) : x.startsWith('p') ? '玩家' + x.slice(1) : Number(x.slice(1))).join('|'),
+            v.map((t) => (typeof t === 'number' ? '玩家' + t : ('堆叠项' in t ? -t.堆叠项 : t.iid)))])) } } : {}),
       });
     }
     if (!可行) continue;
-    // 301.9 / 初阵释疑【阵地】：**五个阵地全都能选**（不只是空阵地）——
-    //   选已经有单位的阵地 = 替任它（原有单位被放逐，之后新单位进场，701.18d）。
-    //   所以「没有空阵地」不再是不能打出的理由。
-    let 阵地表: { 阵地: 阵地; 标签: string }[] | undefined;
+                let 阵地表: { 阵地: 阵地; 标签: string }[] | undefined;
     if (o.def.类别.includes('单位')) {
       const 全部 = 阵地顺序.map((s) => ({
         阵地: s,
         标签: me.阵地[s] ? s + '（替任 ' + me.阵地[s]!.def.全名 + '）' : s + '（空）',
       }));
-      /**
-       * 702.31 叫阵：「只要此单位的相对阵地是空阵地，对手便须优先在该阵地上打出单位令符。」
-       * 702.31c：多个叫阵单位、相对阵地都空 → 对手从这些里挑一个。
-       *
-       * ⚠ 2026-10 修了两处 ✗→✓：
-       *   ① **叫阵原先根本没被登记成关键词**（不在 `关键词解析表` 里 → `有词(...,'叫阵')` 恒 false）
-       *      → 这一段从来没执行过 ✓（记录：甲 左侧翼 的骂阵兵，乙 却把单位打到右边路 ✓）；
-       *   ② 原来的映射是**反的** ✗：它拿「我这里第 s 格」去对手侧找**同名格**，再镜像一次 ✓
-       *      → 逼的是**我这边的同名格** ✗。正确做法是：**遍历对手的叫阵单位 → 取它所在格的相对阵地** ✓。
-       */
+      
       const 逼格 = new Set<阵地>();
       for (let i = 0; i < g.players.length; i++) {
-        if (i === p) continue;                                  // 只看**对手**
-        for (const 叫 of Object.values(g.players[i]!.阵地)) {
+        if (i === p) continue;                                          for (const 叫 of Object.values(g.players[i]!.阵地)) {
           if (!叫 || 有效控制器(g, 叫) !== i || !有词(g, 叫, '叫阵')) continue;
-          const 我该格 = 相对阵地(叫.阵地);                      // ← 直接镜像「它所在的那一格」✓
-          if (我该格 && !me.阵地[我该格]) 逼格.add(我该格);       // 那一格空着 → 我必须打那里 ✓
-        }
+          const 我该格 = 相对阵地(叫.阵地);                                if (我该格 && !me.阵地[我该格]) 逼格.add(我该格);               }
       }
       const 逼 = 全部.filter(({ 阵地: s }) => 逼格.has(s));
       阵地表 = 逼.length ? 逼 : 全部;
     }
-    // 601.2f：打出的额外费用是**通用行为列表** —— 要玩家挑的那些先把候选算出来；
-    //   挑不够 / 体力不够 → 这张牌不列出来（付不出就不能打，601.2c）
-    const 额外需求: { 操作: string; 数量: number; 候选: { iid: number; 名称: string }[] }[] = [];
+            const 额外需求: { 操作: string; 数量: number; 候选: { iid: number; 名称: string }[] }[] = [];
     let 额外可行 = true;
     for (const f of 额外费们) {
       if (f.操作 === '支付') continue;
@@ -277,26 +207,18 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
         候选2 = 池.filter((c) => c !== o && (!筛选c || 符合筛选(g, c, 筛选c))).map((c) => ({ iid: c.iid, 名称: c.def.全名 }));
       } else if (f.操作 === '横置' && (f as { 数量?: unknown }).数量 !== undefined) {
         候选2 = g.战场.filter((x) => x !== o && 有效控制器(g, x) === p && !x.tapped && (!筛选c || 符合筛选(g, x, 筛选c))).map((x) => ({ iid: x.iid, 名称: x.def.全名 }));
-      } else { 额外可行 = false; break; }     // 引擎还不认识的费用种类：宁可不列
-      if (候选2.length < 数量) { 额外可行 = false; break; }
+      } else { 额外可行 = false; break; }           if (候选2.length < 数量) { 额外可行 = false; break; }
       额外需求.push({ 操作: f.操作, 数量, 候选: 候选2 });
     }
     if (!额外可行) continue;
-    // 旧字段（109 舍生取义）继续给：取「牺牲」那一条
-    const 额外牺牲费 = 取费用步(o.def.额外费用, '牺牲');
+        const 额外牺牲费 = 取费用步(o.def.额外费用, '牺牲');
     out.push({
       种类: '打出', iid: o.iid,
        标签: '打出 ' + o.def.全名 + '（费用 ' + (是X ? 'X' : 实际打出费用(g, p, o)) + '）',
       目标规格: 目标规格.length ? 目标规格 : undefined,
       ...(模式 ? { 模式候选, 模式数量 } : {}),
       需要阵地: 阵地表,
-      // 108.3a：费用带 {X} 的牌，界面要问玩家宣告多少（上限 = 现在付得起的）
-        是X,                                          // 界面据此决定是否强制手动挑地
-      // 604：**实际费用**（含费用修正，例如【李典】的加价）——
-      //   界面照它决定让玩家挑几块地，必须和引擎实际扣的一致
-        // 601.2f：打出的**额外费用**（109 舍生取义「牺牲一个由你操控的单位」）——
-        //   付不出就不列这张牌；付得出就把候选交给界面（和启动费用的弃牌/牺牲同一套）
-    额外需求: 额外需求.length ? 额外需求 : undefined,
+              是X,                                                                          额外需求: 额外需求.length ? 额外需求 : undefined,
     额外牺牲数: 额外牺牲费?.数量?.最小 ?? 0,
         额外牺牲候选: 额外牺牲费
           ? 候选目标(g, p, { 目标名: '_', 数量: { 最小: 1, 最大: 9 }, 选择: { 筛选: [{ 属性: '区域', 值: '战场' }, { 属性: '种类', 值: '单位' }, { 属性: '操控者', 值: '你' }, ...(额外牺牲费.筛选 ?? [])] } }, null)
@@ -306,35 +228,21 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
     });
   }
 
-  // 506.1 / 108.9：只能在通常时机（行动阶段、非战斗流程中、堆叠为空）发起战斗
-  // 602 启动式能力
-  //   702.69a：再起「于具有再起能力的牌**在墓地中时**生效」—— 所以墓地也要扫
-  // ⚠ 整个战场都要扫：可启动者:'任意' 的能力（103 古铜镇尺）得对所有人列出；
-  //   普通能力由 可用启动式能力 的 能由启动 过滤掉。墓地仍只扫自己的（再起）。
-  for (const o of [...g.战场, ...me.graveyard]) {
+            for (const o of [...g.战场, ...me.graveyard]) {
     for (const i of 可用启动式能力(g, p, o)) {
-      // ⚠ 下标来自 可用启动式能力 = **有效能力列表**的下标（含关键词展开 / 层6 授予的能力）；
-      //   以前拿 `o.def.能力?.能力[i]` 取 → 有印制关键词时整个错位。
-      const ab = 有效能力列表(g, o)[i] as unknown as ActivatedAbility | undefined;
-      // 700.2b：模式是**作为能力进入堆叠的一部分**选的。这里按选项**展开成多条动作**
-      //   （和「打领土」的明置/暗置同一个做法）—— 界面不用再多问一次「哪个模式」。
-      //   徐庶（082「横置或重置一个单位」）：能力本身的 目标/效应 都是空的，全在选项里。
-      type 一项 = { 模式号?: number; 目标: NonNullable<ActivatedAbility['目标']>; 标签?: string };
+                  const ab = 有效能力列表(g, o)[i] as unknown as ActivatedAbility | undefined;
+                        type 一项 = { 模式号?: number; 目标: NonNullable<ActivatedAbility['目标']>; 标签?: string };
       const 各选项: 一项[] = ab?.模式
         ? (ab.模式.选项 as unknown as { 标签?: string; 目标?: NonNullable<ActivatedAbility['目标']> }[])
-            .map((op, m) => ({ 模式号: m, 目标: op.目标 ?? [], 标签: op.标签 }))
-        : [{ 模式号: undefined, 目标: ab?.目标 ?? [], 标签: ab?.标签 }];
+            .map((op, m) => ({ 模式号: m, 目标: op.目标 ?? { 槽: [] }, 标签: op.标签 }))
+        : [{ 模式号: undefined, 目标: ab?.目标 ?? { 槽: [] }, 标签: ab?.标签 }];
       for (const 项 of 各选项) {
         const 规格: { 目标名: string; 数量: { 最小: number; 最大: number }; 候选: 候选[] }[] = [];
-        // ⚠ 多个目标槽要**一起**判能不能填满（锚 = 能力来源）
-        if (!能填满所有槽(g, p, 项.目标, o)) continue;
-        // 602.1d 的启动费用（弃牌 / 牺牲）：**付不出的能力不列出来**
-        // 数量 宣告X 时最小是 0（X 由启动的玩家宣告），所以不在这里卡手牌数
-        const 弃牌费 = 取费用步(ab?.费用, '弃牌');
+                if (!能填满所有槽(g, p, 项.目标, o)) continue;
+                        const 弃牌费 = 取费用步(ab?.费用, '弃牌');
         if (弃牌费 && !弃牌费.宣告X && g.players[p]!.hand.length < 弃牌费.数量.最小) continue;
         const 牺牲费 = 取费用步(ab?.费用, '牺牲');
-        // 目标写死为自身的牺牲（祖茂 / 边塞长城）由引擎自动支付，不问玩家。
-        const 牺牲自身 = !!(牺牲费 && typeof 牺牲费.目标 === 'object' && 牺牲费.目标 !== null
+                const 牺牲自身 = !!(牺牲费 && typeof 牺牲费.目标 === 'object' && 牺牲费.目标 !== null
           && 'ref' in 牺牲费.目标 && (牺牲费.目标 as { ref?: string }).ref === '自身');
         const 可牺牲 = 牺牲费 && !牺牲自身
           ? 候选目标(g, p, { 目标名: '_', 数量: { 最小: 1, 最大: 99 },
@@ -342,8 +250,7 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
               .map((x) => x.obj).filter((x): x is NonNullable<typeof x> => !!x)
           : [];
   if (牺牲费 && !牺牲自身 && 可牺牲.length < (牺牲费.数量?.最小 ?? 1)) continue;
-  // 602.1d：横置**其他**东西作为费用（026 那种；启动式同样支持）
-  const 横置费 = 取费用步(ab?.费用, '横置') as
+    const 横置费 = 取费用步(ab?.费用, '横置') as
     | { 操作: '横置'; 目标: import('./types.js').RecipientRef; 数量?: { 最小: number; 最大: number }; 筛选?: 筛选 }
     | undefined;
   const 可横置 = !!横置费 && (横置费 as { 数量?: unknown }).数量 !== undefined
@@ -351,18 +258,14 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
       .map((x) => ({ iid: x.iid, 名称: x.def.全名 }))
     : [];
   if (横置费 && 横置费.数量 && 可横置.length < (横置费.数量.最小 ?? 1)) continue;
-  /**
-   * **启动费用的需求列表**（602.1d）—— 和「打出的额外费用」同一套写法：
-   * 每种要玩家挑的费用一项；`数量: 'X'` = 张数等于宣告的 X（108.3a，孙权「弃 X 张」）。
-   * 支付走「支付源」槽（X 费也在那里挑地），所以这里不列 `支付`。
-   */
+  
   const 费用需求: { 操作: string; 数量: number | 'X'; 候选: { iid: number; 名称: string }[] }[] = [];
   if (弃牌费) 费用需求.push({ 操作: '弃牌', 数量: 弃牌费.宣告X ? 'X' : 弃牌费.数量.最小,
     候选: g.players[p]!.hand.map((c) => ({ iid: c.iid, 名称: c.def.全名 })) });
   if (牺牲费 && !牺牲自身) 费用需求.push({ 操作: '牺牲', 数量: 牺牲费.数量?.最小 ?? 1,
     候选: 可牺牲.map((x) => ({ iid: x.iid, 名称: x.def.全名 })) });
   if (横置费 && (横置费 as { 数量?: unknown }).数量 !== undefined) 费用需求.push({ 操作: '横置', 数量: 横置费.数量?.最小 ?? 1, 候选: 可横置 });
-        for (const spec of 项.目标) {
+        for (const spec of 项.目标.槽) {
           const c = 候选目标(g, p, spec, o);
           if (c.length < spec.数量.最小) continue;
           规格.push({ 目标名: spec.目标名, 数量: spec.数量,
@@ -373,14 +276,10 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
         const 支付 = 支付费用(ab?.费用);
         out.push({ 种类: '启动能力', iid: o.iid, 能力索引: i, 模式号: 项.模式号,
           目标规格: 规格.length ? 规格 : undefined,
-          // 数字费用（605）：界面拿它决定要不要先让玩家挑地付钱（现在**没有自动支付**了）
-          费用数: 支付.宣告X ? 0 : Math.max(0, 支付.点数 + 启动费用修正(g, p, o)),
-          // 108.3a：费用带 {X} 的**启动式能力** —— 界面先选要付几点（挑几块地就是几）
-          费用X: 支付.宣告X ? true : undefined,
-          // ★ 步进：X 费的"可选点数"必须落在 偏移 + n×步进（周瑜 {X}{X} → 步进 2，只能付 2/4/6）
-          费用步进: 支付.宣告X ? 费用点数形状(取费用步(ab?.费用, '支付')?.点数) : undefined,
-          // 启动费用的需求（602.1d）—— 和打出的额外费用同一套：每种要挑的费用一项
-          费用需求: 费用需求.length ? 费用需求 : undefined,
+                    费用数: 支付.宣告X ? 0 : Math.max(0, 支付.点数 + 启动费用修正(g, p, o)),
+                    费用X: 支付.宣告X ? true : undefined,
+                    费用步进: 支付.宣告X ? 费用点数形状(取费用步(ab?.费用, '支付')?.点数) : undefined,
+                    费用需求: 费用需求.length ? 费用需求 : undefined,
           标签: '启动 ' + o.def.全名 + (项.标签 ? '：' + 项.标签 : '')
             + (支付.宣告X ? '（付 X 费）' : (支付.点数 > 0 ? '（付 ' + 支付.点数 + ' 费）' : '')) });
       }

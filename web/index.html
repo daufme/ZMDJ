@@ -81,8 +81,18 @@ body.竖屏 #转屏提示{ display:flex; }
   .leftcol{ display:flex; flex-direction:column; gap:6px; min-height:0; }
   .side{ display:flex; flex-direction:column; gap:6px; min-height:0; }   /* 顶栏右半也在这 */
   .leftcol .sharedbox{ flex:none; flex-direction:column; align-items:flex-start; gap:2px; }
-  .leftcol .stackrow{ flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; margin-bottom:0; }
+  .leftcol .stackrow{ flex:1 1 50%; min-height:0; display:flex; flex-direction:column; overflow:hidden; margin-bottom:0; }
   .leftcol .stackrow .row{ flex-wrap:wrap; align-content:flex-start; overflow-y:auto; overflow-x:hidden; }
+  /* 询问时点开关（左栏，堆叠下方） */
+  .askbar{ flex:1 1 50%; min-height:0; overflow:visible; display:flex; flex-direction:column; gap:4px; padding:6px; border-top:1px solid #8a6a3a; font-size:11px; color:#d9c9a3; }
+  .askbar .asktitle{ color:#b9a67c; letter-spacing:1px; display:flex; align-items:center; gap:6px; }
+  .askbar .cap{ cursor:pointer; text-align:center; }
+  .askgroup{ position:relative; }
+  .askfly{ position:absolute; left:100%; top:-6px; margin-left:0; width:210px; display:block; padding:6px; background:#4a3418; border:1px solid #7a5a2a; border-radius:6px; box-shadow:0 6px 18px rgba(0,0,0,.5); z-index:60; opacity:0; transform:translateX(-8px) scale(.97); pointer-events:none; transition:opacity .16s ease, transform .16s ease; }
+  .askfly .askrole{ color:#b9a67c; font-size:10px; letter-spacing:1px; margin:0 0 3px; }
+  .askfly .askitems{ display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:6px; }
+  .askgroup.开 .askfly{ opacity:1; transform:none; pointer-events:auto; }
+  .askfly::before{ content:''; position:absolute; left:-8px; top:0; bottom:0; width:8px; }
   /* .empty 是给浅色战场写的（深棕色），在深色的堆叠框里看不见 —— 这里单独给一份 */
   .stackrow .empty{ color:#b8a37c; font-size:10.5px; padding:3px 2px; }
   /* 堆叠上的「能力」（114.9，没有牌）：画成一个小小的方块，能点 */
@@ -365,6 +375,17 @@ body.竖屏 #转屏提示{ display:flex; }
   /* 数值放在名牌**上方**：名牌是从透明到 86% 黑的渐变，压在最底部会把数值糊掉 */
   .card .pt{ bottom:34px; right:3px; z-index:5; }
   .card .dmg{ bottom:1px; left:1px; color:#ff9d9d; }
+  /* 615.7：单位身上的防止护盾。盾牌轮廓 + 剩余点数。 */
+  .card .shield{ position:absolute; left:3px; bottom:34px; z-index:6;
+                 width:calc(var(--牌字,14px) * 2.2); height:calc(var(--牌字,14px) * 2.6);
+                 display:flex; align-items:center; justify-content:center; pointer-events:none;
+                 filter:drop-shadow(0 2px 3px rgba(0,0,0,.75)); }
+  .card .shield svg{ position:absolute; inset:0; width:100%; height:100%;
+                     fill:rgba(22,13,5,.88); stroke:#ffd479; stroke-width:2;
+                     stroke-linejoin:round; }
+  .card .shield b{ position:relative; color:#ffe9b0; line-height:1;
+                   font-size:calc(var(--牌字,14px) * .95);
+                   text-shadow:0 1px 2px #000,0 0 4px rgba(0,0,0,.9); }
   .card .plate{ position:absolute; left:0; right:0; bottom:0; padding:12px 3px 2px;
                 background:linear-gradient(transparent, rgba(0,0,0,.55) 30%, rgba(0,0,0,.86)); }
   .card .nm{ font-size:var(--牌字, 14px); font-weight:700; line-height:1.15; color:#fff;
@@ -502,6 +523,14 @@ body.竖屏 #转屏提示{ display:flex; }
                   border-radius:4px; padding:4px 6px; white-space:pre-wrap; font-size:11px; color:#e8dcc2; }
   .logbox{ flex:1; min-height:70px; overflow:auto; background:#1a0f06; border:1px solid var(--line);
            border-radius:6px; padding:6px 8px; font-size:11px; white-space:pre-wrap; color:#d9c9a8; }
+  .logbox .logline{ white-space:pre-wrap; }
+  .logbox .logturn{ white-space:pre-wrap; color:#ffd479; font-weight:700; background:rgba(255,212,121,.10); border-left:3px solid #ffd479; padding:2px 6px; margin:5px 0 3px; letter-spacing:.5px; }
+  .logbox .logstep{ white-space:pre-wrap; color:#9fd0ff; }
+  .logbox .logme{ color:#7ee08a; font-weight:600; }
+  .logbox .logfoe{ color:#ff7b7b; font-weight:600; }
+  .logbox .logturn.logme{ color:#7ee08a; border-left-color:#7ee08a; background:rgba(126,224,138,.10); }
+  .logbox .logturn.logfoe{ color:#ff7b7b; border-left-color:#ff7b7b; background:rgba(255,123,123,.10); }
+  .logbox .logturn.logme .logme, .logbox .logturn.logfoe .logfoe{ color:inherit; }
 
   .poolcard{ margin:2px; font-size:11px; }
   .deckwrap{ display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:6px; }
@@ -818,9 +847,14 @@ function 按锚允许集(z) {
   const 允许 = new Set();
   const m = z && z.按锚;
   if (!m) return 允许;
-  for (const k of (选择 && 选择.槽已选[m.槽]) || []) {
-    for (const x of ((m.映射 || {})[String(k)] || [])) 允许.add(x);
+  const 槽们 = Array.isArray(m.槽) ? m.槽 : [m.槽];
+  const 键 = 槽们.map((n) => (((选择 && 选择.槽已选[n]) || []).map(String).join(','))).join('|');
+  const 表 = m.映射 || {};
+  if (表[键] === undefined) {
+    for (const v of Object.values(表)) for (const x of v) 允许.add(x);
+    return 允许;
   }
+  for (const x of 表[键]) 允许.add(x);
   return 允许;
 }
 /** 依赖槽的候选：只有「已选锚目标」配对的那几个才算可点（其余压暗） */
@@ -1293,6 +1327,11 @@ function 卡牌(c, 大, 只悬停) {
   const 标记块 = 其他标记.length
     ? '<div class="mk">' + 其他标记.map((m) => '<span>' + esc(m) + '</span>').join('') + '</div>'
     : '';
+  const 护盾块 = c.是单位 && c.护盾 > 0
+    ? '<span class="shield" title="护盾：还能防止 ' + c.护盾 + ' 点伤害">'
+      + '<svg viewBox="0 0 24 28" aria-hidden="true"><path d="M12 1.5 22 5v9c0 7-4.5 11.5-10 13C6.5 25.5 2 21 2 14V5z"/></svg>'
+      + '<b>' + c.护盾 + '</b></span>'
+    : '';
   const tags = (c.整备 ? '<span class="tag">整备</span>' : '')
              + (c.面 === '暗置' ? '<span class="tag">暗置</span>' : '')
              + // ⚠ 关键词现在是**条目对象**（{名称,数值,印制}），不是字符串 —— 要取 .名称，
@@ -1319,6 +1358,7 @@ function 卡牌(c, 大, 只悬停) {
     + (费 ? '<span class="cst">' + 费 + '</span>' : '')
     + '<span class="fac">' + esc(c.势力 ? c.势力.join('/') : '中立') + '</span>'
     + 标记块
+    + 护盾块
     + pt
     + '<div class="plate">'
     + (c.名称 ? '<div class="nm">' + esc(c.名称) + '</div>' : '')
@@ -1328,6 +1368,7 @@ function 卡牌(c, 大, 只悬停) {
 }
 
 /** 堆叠（405）：正被打出的牌。要能点 —— 无懈可击这类牌的目标就在这儿 */
+const 时点们 = ['准备步骤', '抓牌步骤', '行动阶段', '结束步骤', '弃牌步骤', '战斗准备', '宣告攻击', '宣告防御', '战斗伤害', '战斗结束'];
 function 堆叠行(s) {
   const 层 = s.stack || [];
   // **常驻显示**：空的时候也把框画出来、写「空」——
@@ -1371,6 +1412,86 @@ function 堆叠行(s) {
   }
   if (!层.length) h += '<span class="empty">还没有牌或能力在堆叠上</span>';
   return 上 + h + '</div></div>';
+}
+
+const 询问组 = [
+  { 名: '回合阶段', 项: [
+    { 名: '准备步骤', 角色: ['我'] },
+    { 名: '抓牌步骤', 角色: ['我'] },
+    { 名: '结束步骤', 角色: ['我'] },
+  ] },
+  { 名: '战斗步骤', 项: [
+    { 名: '战斗准备步骤', 角色: ['我'] },
+    { 名: '宣告攻击步骤', 角色: ['我'] },
+    { 名: '结算伤害步骤', 角色: ['我'] },
+    { 名: '战斗结束步骤', 角色: ['我'] },
+  ] },
+  { 名: '事件后续', 项: [
+    { 名: '结算后', 角色: ['我'] },
+    { 名: '动作后', 角色: ['我', '对手'] },
+    { 名: '让过', 角色: ['我', '对手'] },
+  ] },
+];
+let 开组 = {};
+function 切组(名) { 开组[名] = !开组[名]; render(); }
+let 悬停组名 = null;
+let 组计时 = null;
+function 悬停组(名) {
+  clearTimeout(组计时);
+  悬停组名 = 名;
+  for (const el of document.querySelectorAll('.askgroup')) el.classList.toggle('开', el.dataset.组 === 名);
+}
+function 离开询问() {
+  clearTimeout(组计时);
+  组计时 = setTimeout(() => {
+    悬停组名 = null;
+    for (const el of document.querySelectorAll('.askgroup')) el.classList.remove('开');
+  }, 160);
+}
+function 取消收() { clearTimeout(组计时); }
+let 时点开关 = { 我: {}, 对手: {} };
+let 询问已同步 = false;
+let 强制 = false;
+document.addEventListener('click', (e) => {
+  if (!Object.keys(开组).some((k) => 开组[k])) return;
+  if (e.target && e.target.closest && e.target.closest('.askbar')) return;
+  for (const k in 开组) 开组[k] = false;
+  render();
+});
+function 切时点(角色, 名) {
+  const 表 = 时点开关[角色];
+  表[名] = 表[名] === false;
+  render();
+  fetch('/api/询问', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(带令牌({ 归属: 角色, 时点: 名, 开: 表[名] !== false })) }).catch(() => {});
+}
+
+function 切强制() {
+  强制 = !强制;
+  render();
+  fetch('/api/询问', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(带令牌({ 强制 })) }).catch(() => {});
+}
+
+function 时点开关行() {
+  const 方块 = (角色, n) => '<span class="cap' + (时点开关[角色][n] === false ? '' : ' 选好')
+    + '" onclick="event.stopPropagation();切时点(\'' + 角色 + '\',\'' + esc(n) + '\')">' + esc(n) + '</span>';
+  const 节 = (角色, 题, 项) => {
+    const 列 = 项.filter((x) => x.角色.includes(角色));
+    if (!列.length) return '';
+    return '<div class="askrole">' + 题 + '</div>'
+      + '<div class="askitems">' + 列.map((x) => 方块(角色, x.名)).join('') + '</div>';
+  };
+  return '<div class="askbar" onmouseenter="取消收()" onmouseleave="离开询问()"><div class="asktitle">询问时点'
+    + '<span class="cap' + (强制 ? ' 选好' : '') + '" onclick="切强制()" title="强制：无事可做也照问，只看时点开关">强制</span>'
+    + '</div>'
+    + 询问组.map((g) => '<div class="askgroup' + (开组[g.名] || 悬停组名 === g.名 ? ' 开' : '') + '" data-组="' + esc(g.名) + '" onmouseenter="悬停组(\'' + g.名 + '\')">'
+        + '<span class="cap" onclick="切组(\'' + g.名 + '\')">' + esc(g.名) + '</span>'
+        + '<div class="askfly" onclick="event.stopPropagation()" onmouseenter="取消收()" onmouseleave="离开询问()">'
+        + 节('我', '自己回合', g.项) + 节('对手', '对手回合', g.项)
+        + '</div>'
+      + '</div>').join('')
+    + '</div>';
 }
 
 /** 渲染一个玩家的**阵地那一行**（五个格子，每格放它上面的单位） */
@@ -1893,6 +2014,8 @@ function 图块(c, 本组计数) {
  */
 function 过筛排序卡池() {
   const f = 组牌筛选, p = 组牌;
+  const 系列序 = new Map();
+  for (const c of p.卡池 || []) { const s = String(c.系列 || ''); if (!系列序.has(s)) 系列序.set(s, 系列序.size); }
   return p.卡池
     .filter((c) => {
       if (f.词 && (c.名称 + ' ' + (c.副类别 || []).join('') + ' ' + (c.类别 || []).join('')).indexOf(f.词) < 0) return false;
@@ -1907,7 +2030,7 @@ function 过筛排序卡池() {
       return true;
     })
     .sort((a, b) =>
-      String(a.系列).localeCompare(String(b.系列), 'zh')
+      (系列序.get(String(a.系列 || '')) ?? 0) - (系列序.get(String(b.系列 || '')) ?? 0)
       || String(a.编号).localeCompare(String(b.编号), 'zh', { numeric: true }));
 }
 /**
@@ -1959,7 +2082,7 @@ function 组牌面板() {
     + (t.警告 || []).map((e) => '<div class="dim">! ' + esc(e) + '</div>').join('');
 
   // ── 左栏：标题 + 筛选 ──
-  const 系列们 = [...new Set((p.卡池 || []).map((c) => String(c.系列 || '')).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
+  const 系列们 = [...new Set((p.卡池 || []).map((c) => String(c.系列 || '')).filter(Boolean))];
   const 势力们 = ['魏', '蜀', '吴', '群', '汉', '无势力'];
   const 类别们 = ['单位', '锦囊', '阵略', '战器', '领土'];
   const 左 = '<div class="leftcol">'
@@ -2422,12 +2545,7 @@ function render() {
   // ── 顶栏拆成**左右两半**，分别塞进左栏和右栏的顶部 ──
 //   这样中间的战场（board）能从**最顶上**开始，多出一整条顶栏的高度。
 //   中间不放假内容，只留视觉上的空。
-const 顶栏左 = '<div class="topbar"><b>阵面对决</b>'
-    + '<span>第 ' + s.turn + ' 回合</span>'
-    + (s.开局 && s.turn === 0 ? '<span class="dim">先手：' + esc(s.players[s.先手玩家].名字) + '</span>' : '')
-    // 「进行到哪一步」就是 请求.步骤 —— 不再有第二套阶段名
-    + '<span>' + (p === null ? (s.开局 && s.当前请求 ? '开局中：' + esc(s.当前请求.步骤) : '—') : '当前：' + esc(s.players[p].名字)) + '</span>'
-    + '</div>';
+
 const 顶栏右 = '<div class="topbar">'
       // AI 托管：热座两边都能开；联机只能开自己的（服务端也会拦）
       + (() => {
@@ -2456,10 +2574,11 @@ let h = '';
   // ── 大区块**分开算**，每块带 data-块 ──
   //   这样 render() 能逐块比对，只替换变了的那些：
   //   没变的节点原地不动 → 卡图不会重新取（不闪）、滚动不动、CSS 过渡不被打断。
-  const 左栏html = '<div class="leftcol" data-块="左栏">' + 顶栏左
+  const 左栏html = '<div class="leftcol" data-块="左栏">'
     + '<div class="sharedbox" onclick="开查看(\'放逐区\',-1)" title="400：放逐区由所有玩家共享；406.3 明置且任何人都能检视">'
     + '<span class="dim">放逐区</span><b>' + s.放逐张数 + '</b></div>'
     + 堆叠行(s)
+    + 时点开关行()
     + '</div>';
   // 自己的座位永远显示在下面（热座时按座位 0 算）
   const 我的位 = s.我的座位 == null ? 0 : s.我的座位;
@@ -2601,6 +2720,32 @@ let h = '';
  *   所以服务端另给 `log总数` ✓，这里只比**绝对序号** ✓。
  */
 let 日志窗口 = { 起始: 0, 行: [], 总数: 0 };
+function 玩家座位(名) {
+  const 玩家们 = (typeof 状态 !== 'undefined' && 状态 && Array.isArray(状态.players)) ? 状态.players : [];
+  return 玩家们.findIndex((p) => p && p.名字 === 名);
+}
+
+function 我的座位号() {
+  return (typeof 状态 !== 'undefined' && 状态 && 状态.我的座位 != null) ? 状态.我的座位 : 0;
+}
+
+function 着色玩家名(文本) {
+  const 玩家们 = (typeof 状态 !== 'undefined' && 状态 && Array.isArray(状态.players)) ? 状态.players : [];
+  if (!玩家们.length) return 文本;
+  const 我 = 状态.我的座位 == null ? 0 : 状态.我的座位;
+  const 名表 = 玩家们.map((p, i) => ({ 名: p && p.名字, 座: i }))
+    .filter((x) => x.名).sort((a, b) => b.名.length - a.名.length);
+  let 出 = 文本;
+  for (const { 名, 座 } of 名表) {
+    const 原 = esc(名);
+    const cls = 座 === 我 ? 'logme' : 'logfoe';
+    if (!出.includes(原)) continue;
+    if (出.includes('<span class="' + cls + '">' + 原 + '</span>')) continue;
+    出 = 出.split(原).join('<span class="' + cls + '">' + 原 + '</span>');
+  }
+  return 出;
+}
+
 function 同步日志(块, 原本贴底) {
   const el = document.getElementById('日志');
   if (!el) return;
@@ -2608,21 +2753,31 @@ function 同步日志(块, 原本贴底) {
   const 起始 = Number.isFinite(块 && 块.起始) ? 块.起始 : 0;
   const 总数 = Number.isFinite(块 && 块.总数) ? 块.总数 : 起始 + 行.length;
   const 窗口末 = 日志窗口.起始 + 日志窗口.行.length;
+  const 标记 = Array.isArray(块 && 块.标记) ? 块.标记 : [];
   const 重来 = !日志窗口.行.length || 起始 < 日志窗口.起始 || 总数 < 日志窗口.总数 || 起始 > 窗口末;
   if (重来) {
-    日志窗口 = { 起始, 行: 行.slice(), 总数 };
+    日志窗口 = { 起始, 行: 行.slice(), 标记: 标记.slice(), 总数 };
   } else {
     const 从 = 窗口末 - 起始;
-    if (从 < 行.length) 日志窗口.行.push(...行.slice(Math.max(0, 从)));
+    if (从 < 行.length) { 日志窗口.行.push(...行.slice(Math.max(0, 从))); (日志窗口.标记 ??= []).push(...标记.slice(Math.max(0, 从))); }
     日志窗口.总数 = 总数;
   }
-  while (日志窗口.行.length > 100) { 日志窗口.行.shift(); 日志窗口.起始++; }
+  while (日志窗口.行.length > 100) { 日志窗口.行.shift(); (日志窗口.标记 ?? []).shift(); 日志窗口.起始++; }
   const 文 = 日志窗口.行.join('\n');
   // 节点被右栏重建时会丢 dataset，但内容也会是空 -> 必须重画
   if (el.innerHTML !== '' && el.dataset.日志 === 文) return;
   const 旧顶 = el.scrollTop;
   el.dataset.日志 = 文;
-  el.innerHTML = esc(文);
+  el.innerHTML = 日志窗口.行.map((l, i) => {
+    const t = 着色玩家名(esc(l));
+    const 条 = (日志窗口.标记 ?? [])[i];
+    if (条 && 条.类型 === '回合') {
+      const cls = typeof 条.玩家 === 'number' ? (条.玩家 === 我的座位号() ? ' logme' : ' logfoe') : '';
+      return '<div class="logturn' + cls + '">' + t + '</div>';
+    }
+    if (/(准备步骤|抓牌步骤|行动阶段|结束步骤|弃牌步骤)$/.test(l)) return '<div class="logstep">' + t + '</div>';
+    return '<div class="logline">' + t + '</div>';
+  }).join('');
   if (原本贴底) el.scrollTop = el.scrollHeight;
   else el.scrollTop = Math.min(旧顶, el.scrollHeight);
 }
@@ -3149,6 +3304,7 @@ function 开推送() {
         if (d.大厅) { 房间列表 = d.房间 || []; render(); return; }
         状态 = d;
         我 = 状态.我的座位;
+        if (状态.询问 && !询问已同步) { 询问已同步 = true; 时点开关 = { 我: { ...状态.询问.我 }, 对手: { ...状态.询问.对手 } }; 强制 = !!状态.询问.强制; }
         if (!待选 && !会话.模式) render();
       } catch { /* 忽略坏消息 */ }
     };

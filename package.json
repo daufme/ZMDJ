@@ -5,7 +5,6 @@
   "version": "0.0.1",
   "scripts": {
     "build": "tsc --noEmit false --outDir dist",
-    "typecheck": "tsc --noEmit",
     "start": "node dist/server.js",
     "go": "npm run build && npm run start"
   },

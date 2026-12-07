@@ -23,8 +23,8 @@ import {
 } from './engine/engine.js';
 import { 列出合法动作 } from './engine/options.js';
 import { 解析动作, 找任意区域物件, type 线动作 } from './engine/解析动作.js';
-import { 可用启动式能力, 有效能力列表, 处于通常时机, 实际打出费用, 有效特征, 是类别, 决定先手, 自动宣告, 记录, 可支付来源, 候选目标, 取实体, 开始打出, 取消打出 } from './engine/engine.js';
-import { 有效控制器 } from './engine/continuous.js';
+import { 目标槽们, 目标组合合法, 能否让过, 可用启动式能力, 有效能力列表, 处于通常时机, 实际打出费用, 有效特征, 是类别, 决定先手, 自动宣告, 记录, 可支付来源, 候选目标, 取实体, 开始打出, 取消打出 } from './engine/engine.js';
+import { 有效控制器, 符合选择器 } from './engine/continuous.js';
 import { 默认牌组, 缺牌替代 } from './data/decks.js';
 import { 指示物全部 } from './data/指示物.js';   // 初阵甲/初阵乙 只在 decks.ts 里当素材，服务端只用默认牌组
 import { 系列配置 } from './data/系列配置.js';
@@ -58,14 +58,14 @@ async function 装载卡池(): Promise<CardDef[]> {
   const 表 = new Map<string, CardDef>();
   const 报告: string[] = [];
   for (const [名, 项] of Object.entries(系列配置)) {
-    if (!项.启用) { 报告.push(名 + '（关）'); continue; }
+    if (!项.启用) continue;
     const m = (await import('./data/' + 名 + '.js')) as Record<string, unknown>;
     const 数组 = m[名 + '卡'];
     if (!Array.isArray(数组)) throw new Error('系列「' + 名 + '」：' + 名 + '.ts 里没有导出 ' + 名 + '卡');
     for (const c of 数组 as CardDef[]) { const k = 卡号(c); if (!表.has(k)) 表.set(k, c); }
-    报告.push(名 + ' ' + 数组.length + ' 张');
+    报告.push(名);
   }
-  console.log('卡池：' + 报告.join('，') + ' → 去重后 ' + 表.size + ' 张');
+  console.log('卡池：' + 报告.join('、'));
   return [...表.values()];
 }
 const 卡池: CardDef[] = await 装载卡池();
@@ -512,6 +512,12 @@ function 推进(房: 房间, 动作: Action | null): void {
  * ⚠ 开局和回合**共用这一个生成器**（见 `开局流程G`），所以不存在「开局期间不推进」这种特殊状态。
  */
 
+const 询问设置表 = new WeakMap<object, { 我: Record<string, boolean>; 对手: Record<string, boolean>; 强制: boolean }>();
+function 取询问(房: object): { 我: Record<string, boolean>; 对手: Record<string, boolean>; 强制: boolean } {
+  let s = 询问设置表.get(房);
+  if (!s) { s = { 我: {}, 对手: {}, 强制: false }; 询问设置表.set(房, s); }
+  return s;
+}
 function 推进内(房: 房间, 动作: Action | null): void {
   // ⚠ 开局现在也在这条生成器里跑（见 开局流程G）—— **不再有「开局期间不推进」这条**。
   //   以前那样写的话，开局和回合是两套系统，「该谁动」也就有两份表示。
@@ -519,21 +525,21 @@ function 推进内(房: 房间, 动作: Action | null): void {
   let 守卫 = 0;
   while (!r.done && 守卫++ < 20000) {
     const req = r.value;
-    // 「自动让过，但轮到他做决定时停下」：没有有意义的动作就直接让过
-
-    const 有意义 = !!req.决定   // 弃牌也行：那是要玩家做的选择
-      || 列出合法动作(房.g, req.玩家, req.时机).some((a) => a.种类 !== '让过')
-      // 进攻玩家在自己的行动阶段即使无事可做也停下来，
-      // 让他自己点「让过」来结束这个阶段 —— 否则阶段会悄无声息地溜走，太突兀
-      // 只有「堆叠为空」时才需要停下来问：那时候让过会结束本阶段。
-      // 堆叠非空时继续让过会走向结算（117.4），不该把人拦住。
-      || (req.玩家 === 房.g.active && req.步骤 === '行动阶段' && 房.g.stack.length === 0);
-    if (有意义) { 房.当前 = req; return; }
-    // 自动让过：双方都没什么可做的，引擎直接替他们让过 —— 记一条日志，让流程看得见
-    记录(房.g, 房.g.players[req.玩家]!.name + ' 让过优先权（' + (req.步骤 || '—') + '，自动）');
+    if (要问(房, req)) { 房.当前 = req; return; }
+    记录(房.g, 房.g.players[req.玩家]!.name + ' 让过优先权（' + (req.步骤 || '—') + '）');
     r = 房.it.next(null);
   }
   房.当前 = r.done ? null : r.value;
+}
+function 要问(房: 房间, req: 请求): boolean {
+  if (req.决定) return true;
+  if (!能否让过(房.g, req.玩家, req.步骤)) return true;
+  if (处于通常时机(房.g, req.玩家)) return true;
+  const 设 = 取询问(房);
+  const 键 = (req.获得 === '步骤开始' ? req.步骤 : req.获得) ?? '';
+  if (设[req.玩家 === 房.g.active ? '我' : '对手'][键] === false) return false;
+  if (设.强制) return true;
+  return 列出合法动作(房.g, req.玩家, req.时机).some((a) => a.种类 !== '让过');
 }
 
 
@@ -571,6 +577,30 @@ function 发牌并开局(房: 房间, seed: number): void {
  *   ⚠ 规则态字段（类别/武力/是单位…）**两种人都按 709.2 算** ✓（暗置实体就是"暗置领土" ✓）；
  *     客户端靠 `面:'暗置'` 决定**棋盘上画卡背** ✓、**悬停/点击的详情里显示真牌面** ✓。
  */
+/** 单位当前还有多少点防止护盾（615.7）；没有就 0。 */
+function 护盾值(g: GameState, o: Obj): number {
+  if (!是类别(g, o, '单位')) return 0;
+  let 总 = 0;
+  for (const c of g.连续效应) {
+    if (c.已用?.includes(o.iid)) continue;
+    const fs = c.载荷.防止;
+    if (!fs) continue;
+    for (const 项 of (Array.isArray(fs) ? fs : [fs])) {
+      if ('名称' in 项) continue;
+      const 防 = 项 as { 方式?: string; 点数?: number };
+      if (防.方式 !== '护盾' && 防.方式 !== '属性护盾') continue;
+      const 命中 = c.指定 !== undefined ? o.iid === c.指定
+        : c.受锁定 ? c.受锁定.includes(o.iid)
+        : c.范围 ? 符合选择器(g, o, c.范围, c.来源, c.控制器, 有效特征(g, o))
+        : o === c.来源;
+      if (!命中) continue;
+      const 余 = c.防止剩余?.[o.iid] ?? 防.点数 ?? 0;
+      if (余 > 0) 总 += 余;
+    }
+  }
+  return 总;
+}
+
 function 卡(房: 房间, o: Obj, 牌面可见 = false) {
   // 613：卡面展示的必须是「层系统算完之后」的特征，不能直接读印制值
   const f = 有效特征(房.g, o);
@@ -588,12 +618,13 @@ function 卡(房: 房间, o: Obj, 牌面可见 = false) {
     武力: 是类别(房.g, o, '单位') ? f.武力 : null,
     体力上限: 是类别(房.g, o, '单位') ? f.体力上限 : null,
     已受伤: o.damage,
+    护盾: 护盾值(房.g, o),
     横置: o.tapped, 面: o.面, 整备: o.sick,
     关键词: f.关键词,
     势力: f.势力,
     拥有者: o.owner, 操控者: o.操控者,
     是单位: 是类别(房.g, o, '单位'),
-    标记: o.标记.map((m) => m.类型 + '×' + m.数量),
+    标记: Object.entries(o.标记).map(([类型, m]) => 类型 + '×' + m.数量),
     // 暗置无权限：只给占位文字/空图，避免客户端从卡表补出真牌面。
     // 暗置不带印制势力支持（拆静态字段时漏了，客户端会从卡表补出来）。
     ...(暗 ? { 支持: null } : {}),
@@ -842,6 +873,7 @@ function 视图(房: 房间, 座位: number | null = null, 从日志?: number) {
           }) }
         : 房.当前.决定,
     } : null,
+    询问: 取询问(房),
     // ⚠ **收发层的「选择需求」** ✓（契约 ✓）：引擎只算规则 ✓，「玩家现在要选什么」在这里打包 ✓。
     //   客户端的选择系统**直接读它** ✓（客户端的翻译层 C 已删 ✓）。
     //   ⚠ 要带 `房.g` 与座位 ✓ —— 「弃牌」这种决定的候选在引擎手里（手牌）✓，
@@ -898,7 +930,8 @@ function 视图(房: 房间, 座位: number | null = null, 从日志?: number) {
     log: (() => {
       const 全 = 房.g.log;
       const 起 = 从日志 === undefined ? Math.max(0, 全.length - 100) : Math.max(0, Math.min(从日志, 全.length));
-      return { 起始: 起, 行: 全.slice(起), 总数: 全.length };
+      return { 起始: 起, 行: 全.slice(起), 总数: 全.length,
+  标记: 全.slice(起).map((_, i) => (房.g.log标记 ?? [])[起 + i] ?? null) };
     })(),
 
   };
@@ -1069,28 +1102,18 @@ export function 应用(房: 房间, 体: 线动作, 座位: number | null = null
   if (体.种类 === '打出') { 应用中 = 之前应用中; return { ok: false, 错误: '打出必须先从开始打出进入堆叠' }; }
   const r = 解析动作(房.g, p, 体);
   if (!r.ok) { 写记录({ 类: '收-拒绝', 错误: r.错误, 人读: '✗ ' + (r.错误 ?? '') }); 应用中 = 之前应用中; return { ok: false, 错误: r.错误 }; }
-  /**
-   * **依赖目标要配对**（050 螺旋突刺）—— 候选里能算出来不代表允许乱配：
-   *   第二目标必须真的是**第一目标的**相对或斜对单位；不配对就整次打出打回。
-   */
   if (r.动作.种类 === '打出') {
-    const 规格 = r.动作.card.def.能力?.目标 ?? [];
-    for (let i = 0; i < 规格.length; i++) {
-      const sp = 规格[i]!;
-      if (!sp.依赖) continue;
-      const ai = 规格.findIndex((x) => x.目标名 === sp.依赖);
-      const 选 = r.动作.目标[i];
-      const 锚 = ai >= 0 ? r.动作.目标[ai] : undefined;
-      if (选 === undefined) continue;                       // 这个槽没选（可选槽）
-      if (ai < 0 || 锚 === undefined || typeof 锚 === 'number' || typeof 选 === 'number') {
+    const 打出动作 = r.动作 as unknown as { card: Obj; 目标: { 目标名: string; 类型: string; 玩家?: number; iid?: number }[] };
+    const 声明 = 打出动作.card.def.能力?.目标;
+    if (声明?.约束) {
+      const 槽选: 目标[][] = 声明.槽.map((sp) => 打出动作.目标
+        .filter((t) => t.目标名 === sp.目标名)
+        .map((t) => t.类型 === '玩家' ? t.玩家! : 取实体(t.iid!))
+        .filter((x) => x !== undefined && x !== null) as 目标[]);
+      if (!目标组合合法(房.g, p, 声明, 槽选, 打出动作.card)) {
         应用中 = 之前应用中;
-        return { ok: false, 错误: '第二目标缺少配对的第一目标' };
+        return { ok: false, 错误: '目标组合不符合「' + 打出动作.card.def.全名 + '」的要求' };
       }
-      const 锚物 = 取实体(锚 as never);
-      const 选物 = 取实体(选 as never);
-      if (!锚物 || !选物) { 应用中 = 之前应用中; return { ok: false, 错误: '第二目标缺少配对的第一目标' }; }
-      const 合 = 候选目标(房.g, p, sp, 锚物).some((c) => c.obj === 选物);
-      if (!合) { 应用中 = 之前应用中; return { ok: false, 错误: sp.目标名 + ' 必须是「' + sp.依赖 + '」的相对或斜对单位' }; }
     }
   }
   // ⚠ **展示这类步骤：双方都确认了才继续** ✓（同一套机制覆盖联机与热座 ✓）
@@ -1290,7 +1313,14 @@ const 服务器 = http.createServer((req, res) => {
     const 座 = 找座位(new URL(req.url ?? '/', 'http://x').searchParams.get('令牌'));
     return 发JSON(res, { ok: true, 池: 池视图(座?.房) });
   }
-  if (req.method === 'POST' && u === '/api/入座') return 收JSON(req, (体) => {
+  if (req.method === 'POST' && u === '/api/询问') return 收JSON(req, (体) => {
+  const 座 = 找座位(String(体.令牌 ?? ''));
+  if (!座) return 发JSON(res, { ok: false, 错误: '令牌无效' });
+  const 表 = 取询问(座.房);
+  if (体.强制 !== undefined) 表.强制 = 体.强制 === true;
+  else 表[体.归属 === '对手' ? '对手' : '我'][String(体.时点)] = 体.开 === true;
+  return 发JSON(res, { ok: true });
+});if (req.method === 'POST' && u === '/api/入座') return 收JSON(req, (体) => {
     // 单人热座：建一个私人房间，一个人控制两边、看全部信息
     if (体.热座) {
       // ⚠ **建房那一刻就标热座** ✓ —— 否则建房里的那次 `推送大厅()` 会把这间房广播出去 ✓
@@ -1454,15 +1484,7 @@ setInterval(() => {
 
 服务器.listen(端口, 主机, () => {
   console.log('');
-  console.log('  阵面对决 · 对战服务器已启动');
-  console.log('');
   for (const a of 可用地址()) {
-    console.log('   ' + a.网卡.padEnd(10) + a.地址 + (a.网卡 === '本机' ? '' : '   ← 把这行发给对方'));
+    console.log(a.网卡.padEnd(10) + a.地址);
   }
-  console.log('');
-  if (主机 === '127.0.0.1') console.log('   只监听本机（配置里把「监听」改成「全部」才能让局域网连）');
-  else console.log('   已监听全部网卡。局域网连不上时：检查 Windows 防火墙是否放行了 node。');
-  if (口令) console.log('   已设置口令：入座时需要输入。');
-  else if (主机 !== '127.0.0.1') console.log('   未设口令 —— 局域网/公网使用建议在「服务器配置.json」里设一个。');
-  console.log('');
 });

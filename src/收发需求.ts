@@ -63,7 +63,7 @@ type 槽 = {
    * **依赖前一个目标槽**（050 螺旋突刺的第二个目标）：
    *   `槽` = 锚槽名，`映射` = 锚候选键 → 本槽可选键。客户端只让点配对内的候选。
    */
-  按锚?: { 槽: string; 映射: Record<string, (number | string)[]> };
+  按锚?: { 槽: string[]; 映射: Record<string, (number | string)[]> };
   /** 本槽候选的该属性必须等于本牌宣告的 X（095）；候选带 `需X` */
   按X?: string;
 };
@@ -176,14 +176,14 @@ const 名额 = (v: unknown, 缺省: number): { 最小: number; 最大: number } 
 
 /** 目标规格（`a.目标规格` / `决定.规格` / `决定.槽`）→ 每规格一个槽，**全归 `目标`** ✓ */
 const 规格槽s = (规格: unknown, 条件: { 玩家: number }, g?: GameState): 槽[] =>
-  ((规格 as { 目标名: string; 数量?: unknown; 候选?: unknown[]; 标签?: string; 依赖?: string; 按锚?: Record<string, (number | string)[]>; 按X?: string }[] | undefined) || []).map((sp) => ({
+  ((规格 as { 目标名: string; 数量?: unknown; 候选?: unknown[]; 标签?: string; 依赖?: string; 按锚?: { 槽: string[]; 映射: Record<string, (number | string)[]> }; 按X?: string }[] | undefined) || []).map((sp) => ({
     名: sp.目标名,
     归: '目标',
     ...(sp.标签 ? { 提示: sp.标签 } : {}),
     需: 名额(sp.数量, 1),
     候选: 目标候选项(sp.候选, sp.目标名, g),
     条件,
-    ...(sp.依赖 && sp.按锚 ? { 按锚: { 槽: sp.依赖, 映射: sp.按锚 } } : {}),
+    ...(sp.按锚 ? { 按锚: sp.按锚 } : {}),
     ...(sp.按X ? { 按X: sp.按X } : {}),
   }));
 
