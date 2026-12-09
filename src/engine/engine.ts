@@ -7,13 +7,13 @@ import type { 事件名,
   筛选比较, 字段类型, 条件值, 物件关系, 规则修改, 替代项, 关键词替代, 防止项, 防止效应 } from './types.js';
 import { 阵地顺序 } from './types.js';
 import type { 目标声明 } from './types.js';
-import type { GameState, Obj, PlayerState, StackItem, TempEffect, Zone, 触发事件, LKI } from './state.js';
+import type { GameState, Obj, PlayerState, 日志行, StackItem, TempEffect, Zone, 触发事件, LKI } from './state.js';
 import { 势力支持度, 造对象, 相对阵地, 相邻阵地, 斜对阵地, 盖时间印记, 盖时间印记翻面, 盖章,
   写面, 写横置, 写阵地, 写区域, 写操控者, 写整备, 写伤害, 写附属在, 写佩带在, 写时间印记,
   加标记, 写标记表, 清标记, 改标记数量, 改标记, 标记数量, 移去标记, 写记忆, 清记忆,
   战场加, 战场删, 写战场, 加连续效应, 写连续效应, 加临时效应, 写临时效应, 加事件记录, 写事件记录,
   堆叠加, 堆叠弹出, 堆叠取第, 清检视, 登记检视表, 写def, 写复制 } from './state.js';
-import { 取特征值, 计算特征, 计算到层, 当前上限层, type 特征 as 特征类型, 符合选择器, 符合筛选, 发生过, 历史事件们, 历史合计, 无双名称, 关键词数值, 关键词基名, 关键词解析表, 解析能力, 能解析, 记事件, 有效控制器 , 符合域, 计算玩家特征, type 玩家特征 as 玩家特征类型 } from './continuous.js';
+import { 设置静态条件求值, 取特征值, 计算特征, 计算到层, 当前上限层, type 特征 as 特征类型, 符合选择器, 符合筛选, 发生过, 历史事件们, 历史合计, 无双名称, 关键词数值, 关键词基名, 关键词解析表, 关键词能力解, 解析能力, 能解析, 记事件, 有效控制器 , 符合域, 计算玩家特征, type 玩家特征 as 玩家特征类型, type 求值作用域, 求值, 查名 } from './continuous.js';
 import { 费用点数值, 牌面费用值, 取费用步, 支付费用 } from './费用.js';
 import { 触发匹配 } from './trigger.js';
 import { 取事件字段类型 } from './事件定义.js';
@@ -210,9 +210,52 @@ export type Action =
 export type 策略 = (g: GameState, p: number, opts: 时机选项) => Action | null;
 export interface 时机选项 { 允许打领土: boolean; 允许通常时机: boolean }
 
-export function 记录(g: GameState, s: string, 标记?: { 类型?: string; 玩家?: number }): void {
-  g.log.push('[T' + g.turn + '] ' + s);
-  (g.log标记 ??= []).push(标记 ?? null);
+/**
+
+/** 带属性的文本：普通字符串就是没有属性的文本。 */
+export interface 文本 {
+  文?: string;
+  类?: string;
+  玩家?: number;
+}
+
+export function 牌名(o: Obj | null | undefined): 文本 {
+  return { 文: o ? o.def.全名 : '', 类: '牌名' };
+}
+
+export function 玩家名(p: number | { index: number; name?: string } | null | undefined): 文本 {
+  if (p === null || p === undefined) return { 文: '' };
+  return typeof p === 'number' ? { 玩家: p } : { 文: p.name, 玩家: p.index };
+}
+
+export function 样式(文: string, 类: string): 文本 {
+  return { 文, 类 };
+}
+
+export type 日志部分 = string | number | boolean | null | undefined | 文本 | { 标记: { 类型?: string; 玩家?: number } } | { 类型?: string; 玩家?: number };
+
+export function 记录(g: GameState, ...部分: 日志部分[]): void {
+  const 段: 日志行['段'] = [{ 文: '[T' + g.turn + '] ' }];
+  let 标记: { 类型?: string; 玩家?: number } | null = null;
+  for (const x of 部分) {
+    if (typeof x === 'string') { if (x) 段.push({ 文: x }); continue; }
+    if (typeof x === 'number' || typeof x === 'boolean') { 段.push({ 文: String(x) }); continue; }
+    if (x === null || x === undefined) continue;
+    if ('标记' in x) { 标记 = x.标记 ?? null; continue; }
+    if ('类型' in x) { 标记 = { 类型: x.类型, 玩家: x.玩家 }; continue; }
+    if ('类' in x || '文' in x || '玩家' in x) {
+      const t = x as 文本;
+      const 座 = t.玩家;
+      if (typeof 座 === 'number') { 段.push({ 文: t.文 ?? g.players[座]?.name ?? '', 玩家: 座, ...(t.类 ? { 类: t.类 } : {}) }); continue; }
+      段.push({ 文: t.文 ?? '', ...(t.类 ? { 类: t.类 } : {}) });
+      continue;
+    }
+  }
+  g.log.push({ 段, 标记 });
+}
+
+export function 日志文本(行: 日志行): string {
+  return 行.段.map((x) => x.文).join('');
 }
 
 
@@ -245,7 +288,7 @@ export function 新对局(牌组: CardDef[][], 随机: () => number, 选项?: { 
     g.players.push(p);
         for (const def of 洗牌(list, 随机)) p.library.push(造对象(g, def, i, '牌库'));
   });
-  记录(g, '对局开始：双方体力 ' + 起始体力);
+  记录(g, '对局开始：双方体力 ', 起始体力);
     const 人数 = 牌组.length;
   g.开局 = {
     起手牌数: 起手,
@@ -268,10 +311,10 @@ export function 决定先手(g: GameState, 先手玩家: number): void {
   if (!o) return;
   g.先手玩家 = 先手玩家;
   g.active = 先手玩家;
-  记录(g, '103.1：' + g.players[先手玩家]!.name + ' 成为先手');
+  记录(g, '103.1：', 玩家名(g.players[先手玩家]), ' 成为先手');
   if (!o.已宣告.some((x) => x) && g.players.every((pl) => pl.hand.length === 0)) {
         for (const pl of g.players) 抓牌(g, pl.index, o.起手牌数, true);
-    记录(g, '103.4：双方各抓 ' + o.起手牌数 + ' 张起手牌');
+    记录(g, '103.4：双方各抓 ', o.起手牌数, ' 张起手牌');
   }
 }
 
@@ -283,7 +326,7 @@ export function 宣告调度(g: GameState, p: number, n: number): boolean {
   const 下限 = Math.max(0, o.起手牌数 - pl.hand.length);     if (!Number.isInteger(n) || n < 下限 || n > pl.hand.length) return false;
   o.调度张数[p] = n;
   o.已宣告[p] = true;
-  记录(g, pl.name + ' 宣告调度 ' + n + ' 张');
+  记录(g, 玩家名(pl), ' 宣告调度 ', n, ' 张');
   return true;
 }
 
@@ -299,10 +342,10 @@ export function 执行调度(g: GameState, p: number, uids: number[]): boolean {
     if (!c) return false;
     暂放.push(c);
   }
-      for (const c of 暂放) { 移到区域(g, c, '放逐区'); 设面(g, c, '暗置', p); }
+      for (const c of 暂放) { 移到区域(g, c, '放逐区'); 暗置(g, c, p); }
   抓牌(g, p, o.起手牌数 - pl.hand.length, true);
-    for (const c of 暂放) { 设面(g, c, '明置', p); 移到区域(g, c, '牌库'); }
-  pl.library = 洗牌(pl.library, g.随机源);                      记录(g, pl.name + ' 调度 ' + n + ' 张（面朝下放到一边），抓 ' + n + ' 张把手牌补回 ' + o.起手牌数 + '，再把那 ' + n + ' 张洗回牌库');
+    for (const c of 暂放) { 明置(g, c, p); 移到区域(g, c, '牌库'); }
+  pl.library = 洗牌(pl.library, g.随机源);                      记录(g, 玩家名(pl), ' 调度 ', n, ' 张（面朝下放到一边），抓 ', n, ' 张把手牌补回 ', o.起手牌数, '，再把那 ', n, ' 张洗回牌库');
   o.已执行[p] = true;
   return true;
 }
@@ -325,7 +368,7 @@ function 检视区域(g: GameState, 看的人: number, 玩家们: number[],
     牌.push(...堆);
     谁们的.push(pl.name + ' 的' + (哪个区域 === '牌库顶' ? '牌库顶' : 哪个区域));
   }
-  if (牌.length) 记录(g, g.players[看的人]!.name + ' 检视 ' + 谁们的.join('、'));
+  if (牌.length) 记录(g, 玩家名(g.players[看的人]), ' 检视 ', 谁们的.join('、'));
   return { 牌, 谁们的 };
 }
 
@@ -354,7 +397,7 @@ export function* 抓牌G(g: GameState, p: number, n: number, 起始: boolean = f
     if (pl.library.length === 0) {
             pl.drewFromEmptyLibrary = true;
       空库 = true;
-      if (!起始) 记录(g, pl.name + ' 试图从空牌库抓牌');
+      if (!起始) 记录(g, 玩家名(pl), ' 试图从空牌库抓牌');
       return;
     }
     const card = pl.library[pl.library.length - 1]!;
@@ -380,7 +423,7 @@ export function* 抓牌G(g: GameState, p: number, n: number, 起始: boolean = f
     }
     if (空库) break;
   }
-  if (!起始 && 实抓 > 0) 记录(g, pl.name + ' 抓 ' + 实抓 + ' 张牌');
+  if (!起始 && 实抓 > 0) 记录(g, 玩家名(pl), ' 抓 ', 实抓, ' 张牌');
 }
 
 
@@ -537,13 +580,25 @@ export function 排队面触发(g: GameState, o: Obj, 面: '明置' | '暗置', 
   排队单位事件触发(g, 面, o, { 事件受方: o, 施动者, 变化前 }, undefined, 事件数据);
 }
 
-export function 设面(g: GameState, o: Obj, 面: '明置' | '暗置', 施动者?: number): boolean {
-  if (o.面 === 面) return false;                       const 变化前 = 拍LKI(g, o);
+export function 明置(g: GameState, o: Obj, 施动者?: number): boolean {
+  if (o.面 === '明置') return false;
+  const 变化前 = 拍LKI(g, o);
   const 谁 = 施动者 ?? 有效控制器(g, o);
-  写面(g, o, 面);
-  记录(g, o.def.全名 + ' 被' + 面);
-  记事件(g, 面, { [面 + '角色']: 变化前, [面 + '玩家']: 谁 });
-  排队面触发(g, o, 面, 谁, 变化前);
+  写面(g, o, '明置');
+  记录(g, 牌名(o), ' 被明置');
+  记事件(g, '明置', { 明置角色: 变化前, 明置玩家: 谁 });
+  排队面触发(g, o, '明置', 谁, 变化前);
+  return true;
+}
+
+export function 暗置(g: GameState, o: Obj, 施动者?: number): boolean {
+  if (o.面 === '暗置') return false;
+  const 变化前 = 拍LKI(g, o);
+  const 谁 = 施动者 ?? 有效控制器(g, o);
+  写面(g, o, '暗置');
+  记录(g, 牌名(o), ' 被暗置');
+  记事件(g, '暗置', { 暗置角色: 变化前, 暗置玩家: 谁 });
+  排队面触发(g, o, '暗置', 谁, 变化前);
   return true;
 }
 
@@ -650,7 +705,7 @@ export function 支付数字费用(g: GameState, p: number, 点数: number, 指�
     }
     const 够 = 挑.reduce((n, s) => n + s.提供, 0);
     if (够 < 点数) {
-      记录(g, '支付失败：挑了 ' + 挑.length + ' 个来源，只能提供 ' + 够 + '，需要 ' + 点数 + '（118.3 必须全额支付）');
+      记录(g, '支付失败：挑了 ', 挑.length, ' 个来源，只能提供 ', 够, '，需要 ', 点数, '（118.3 必须全额支付）');
       return false;
     }
         const 用: 费用来源[] = []; let acc = 0;
@@ -658,7 +713,7 @@ export function 支付数字费用(g: GameState, p: number, 点数: number, 指�
     for (const s of 用) { 写横置(g, s.obj, true); if (s.牺牲) 牺牲(g, s.obj); }
     return true;
   }
-      记录(g, '支付失败：这张牌要付 ' + 点数 + ' 点数字费用，请先挑要启动的领土（304.8）');
+      记录(g, '支付失败：这张牌要付 ', 点数, ' 点数字费用，请先挑要启动的领土（304.8）');
   return false;
 }
 
@@ -691,7 +746,7 @@ export function 可支付数字费用(g: GameState, p: number, 点数: number, �
 
 export function* 牺牲G(g: GameState, o: Obj): Generator<请求, void, Action | null> {
   yield* 置入墓地G(g, o);
-  记录(g, 牺牲名(o) + ' 被牺牲');
+  记录(g, 牺牲名(o), ' 被牺牲');
 }
 
 export function 牺牲(g: GameState, o: Obj): void {
@@ -819,13 +874,13 @@ export function 能移动(g: GameState, p: number, o: Obj): boolean {
 export function 转移(g: GameState, p: number, o: Obj, 到: 阵地, 路径: '转移' | '许可' = '转移'): void {
     const 可以 = 路径 === '许可' ? 能移动许可(g, p, o) : 能转移(g, p, o);
   const 目标表 = 路径 === '许可' ? 许可目标(g, o) : 转移关键词目标(g, o);
-  if (!可以) { 记录(g, '移动：现在不能' + (路径 === '许可' ? '用这条许可' : '转移')); return; }
-  if (!目标表.includes(到)) { 记录(g, '移动：' + 到 + ' 不是这条能力能去的空阵地'); return; }
+  if (!可以) { 记录(g, '移动：现在不能', (路径 === '许可' ? '用这条许可' : '转移')); return; }
+  if (!目标表.includes(到)) { 记录(g, '移动：', 到, ' 不是这条能力能去的空阵地'); return; }
   const pl = g.players[有效控制器(g, o)]!;     pl.阵地[o.阵地!] = null;
   写阵地(g, o, 到);
   pl.阵地[到] = o;
     写记忆(g, o, 路径 === '许可' ? '本回合已移动许可' : '本回合已转移', g.turn);
-  记录(g, o.def.全名 + (路径 === '许可' ? ' 移动（116.2c 许可）：' : ' 转移（702.16）：') + 到);
+  记录(g, 牌名(o), (路径 === '许可' ? ' 移动：' : ' 转移：'), 到);
     派发移动(g, o);
   迎击检查(g, o, 到, 有效控制器(g, o));
 }
@@ -859,15 +914,15 @@ export function 能打出(g: GameState, p: number, o: Obj): { ok: boolean; reaso
 
 export function 打出领土(g: GameState, p: number, o: Obj, 面: '明置' | '暗置'): void {
   const pl = g.players[p]!;
-      if (!pl.hand.includes(o)) { 记录(g, '⚠ 打出领土：这张牌不在 ' + pl.name + ' 的手牌里，忽略'); return; }
+      if (!pl.hand.includes(o)) { 记录(g, '⚠ 打出领土：这张牌不在 ', 玩家名(pl), ' 的手牌里，忽略'); return; }
   pl.landsPlayedThisTurn++;
                           const 进场: 进场替代 = { 面 };
     if (是类别(g, o, '单位')) {
     const 空 = 阵地顺序.filter((s2) => !g.players[p]!.阵地[s2]);
-    if (空.length) { 记录(g, '301.11：' + o.def.全名 + ' 需要选择阵地（此处由调用方保证已选）'); }
+    if (空.length) { 记录(g, '301.11：', 牌名(o), ' 需要选择阵地（此处由调用方保证已选）'); }
     进战场(g, o, p, 空[0] ?? null, 进场);
   } else 进战场(g, o, p, null, 进场);
-  记录(g, pl.name + (面 === '暗置' ? ' 打出暗置领土' : ' 打出领土 ' + o.def.全名));
+  记录(g, 玩家名(pl), (面 === '暗置' ? ' 打出暗置领土' : ' 打出领土 '), 面 === '暗置' ? '' : 牌名(o));
 }
 
 
@@ -892,8 +947,8 @@ function* 打出内G(g: GameState, p: number, o: Obj, 目标: 目标[], 阵地?:
     }
     模式们 = [...模式们].sort((a, b) => a - b);
     const 范围 = 模式数量范围(模式ms);
-    if (模式们.length < 范围.最小 || 模式们.length > 范围.最大) { 记录(g, o.def.全名 + '：模式数量不合法，打出失败'); return; }
-    if (!模式ms.可重复 && new Set(模式们).size !== 模式们.length) { 记录(g, o.def.全名 + '：同一模式不能重复选，打出失败'); return; }
+    if (模式们.length < 范围.最小 || 模式们.length > 范围.最大) { 记录(g, 牌名(o), '：模式数量不合法，打出失败'); return; }
+    if (!模式ms.可重复 && new Set(模式们).size !== 模式们.length) { 记录(g, 牌名(o), '：同一模式不能重复选，打出失败'); return; }
     规格表 = [];
     步骤 = [];
     步骤模式 = [];
@@ -912,13 +967,13 @@ function* 打出内G(g: GameState, p: number, o: Obj, 目标: 目标[], 阵地?:
         const spec = 规格表[0]!;
     const 给 = 目标.length ? 目标 : (已给目标槽?.[spec.目标名] !== undefined ? [已给目标槽[spec.目标名]] : []);
     for (const t of 给) { if (t === undefined) continue; 选中目标.push(t); (目标槽[spec.目标名] ??= []).push(t); }
-    if (选中目标.length < spec.数量.最小) { 记录(g, o.def.全名 + '：目标「' + spec.目标名 + '」缺失，打出失败'); return; }
+    if (选中目标.length < spec.数量.最小) { 记录(g, 牌名(o), '：目标「', spec.目标名, '」缺失，打出失败'); return; }
   } else {
     for (let i = 0; i < 规格表.length; i++) {
       const spec = 规格表[i]!;
       const t = 已给目标槽?.[spec.目标名] ?? 目标[i];
       if (t === undefined) {
-        if (spec.数量.最小 > 0) { 记录(g, o.def.全名 + '：目标「' + spec.目标名 + '」缺失，打出失败'); return; }
+        if (spec.数量.最小 > 0) { 记录(g, 牌名(o), '：目标「', spec.目标名, '」缺失，打出失败'); return; }
         continue;
       }
       (目标槽[spec.目标名] ??= []).push(t);
@@ -940,7 +995,7 @@ function* 打出内G(g: GameState, p: number, o: Obj, 目标: 目标[], 阵地?:
         const 池 = f2.从 === '手牌' ? pl.hand : pl.graveyard;
         const 选 = 取选('放逐').map((u) => 池.find((c) => c.iid === u && c !== o))
           .filter((c): c is Obj => !!c && (!f2.筛选 || 符合筛选(g, c, f2.筛选)));
-        if (选.length < (f2.数量?.最小 ?? 0)) { 记录(g, o.def.全名 + '：额外费用（放逐 ' + (f2.数量?.最小 ?? 0) + ' 张）付不出，打出失败'); return; }
+        if (选.length < (f2.数量?.最小 ?? 0)) { 记录(g, 牌名(o), '：额外费用（放逐 ', (f2.数量?.最小 ?? 0), ' 张）付不出，打出失败'); return; }
         额外计划.push({ f2, 选: 选.slice(0, f2.数量?.最小 ?? 0) });
         break;
       }
@@ -948,14 +1003,14 @@ function* 打出内G(g: GameState, p: number, o: Obj, 目标: 目标[], 阵地?:
         const 手 = pl.hand;
         const 牌 = 取选('弃牌').map((u) => 手.find((c) => c.iid === u && c !== o))
           .filter((c): c is Obj => !!c && (!f2.筛选 || 符合筛选(g, c, f2.筛选)));
-        if (牌.length < (f2.数量?.最小 ?? 0)) { 记录(g, o.def.全名 + '：额外费用（弃牌 ' + (f2.数量?.最小 ?? 0) + ' 张）付不出，打出失败'); return; }
+        if (牌.length < (f2.数量?.最小 ?? 0)) { 记录(g, 牌名(o), '：额外费用（弃牌 ', (f2.数量?.最小 ?? 0), ' 张）付不出，打出失败'); return; }
         额外计划.push({ f2, 选: 牌.slice(0, f2.数量?.最小 ?? 0) });
         break;
       }
       case '牺牲': {
         const 选 = 取选('牺牲').map((u) => g.战场.find((x) => x.iid === u))
           .filter((x): x is Obj => !!x && 有效控制器(g, x) === p && (!f2.筛选 || 符合筛选(g, x, f2.筛选)));
-        if (选.length < (f2.数量?.最小 ?? 0)) { 记录(g, o.def.全名 + '：额外费用（牺牲）付不出，打出失败'); return; }
+        if (选.length < (f2.数量?.最小 ?? 0)) { 记录(g, 牌名(o), '：额外费用（牺牲）付不出，打出失败'); return; }
         额外计划.push({ f2, 选: 选.slice(0, f2.数量?.最小 ?? 0) });
         break;
       }
@@ -966,20 +1021,20 @@ function* 打出内G(g: GameState, p: number, o: Obj, 目标: 目标[], 阵地?:
         const 选 = 取选('横置').map((u) => g.战场.find((x) => x.iid === u))
           .filter((x): x is Obj => !!x && x !== o && 有效控制器(g, x) === p && !当前横置(g, x)
             && (!筛 || 符合筛选(g, x, 筛)));
-        if (选.length < 量) { 记录(g, o.def.全名 + '：额外费用（横置 ' + 量 + ' 个）付不出，打出失败'); return; }
+        if (选.length < 量) { 记录(g, 牌名(o), '：额外费用（横置 ', 量, ' 个）付不出，打出失败'); return; }
         额外计划.push({ f2, 选: 选.slice(0, 量) });
         break;
       }
       default:
-        记录(g, o.def.全名 + '：额外费用包含不支持的「' + String(f2.操作) + '」，打出失败');
+        记录(g, 牌名(o), '：额外费用包含不支持的「', String(f2.操作), '」，打出失败');
         return;
     }
   }
-  if (!支付数字费用(g, p, 总费用, 支付源, { 物件: o, 用途: '打出' })) { 记录(g, '支付失败：' + o.def.全名); return; }
+  if (!支付数字费用(g, p, 总费用, 支付源, { 物件: o, 用途: '打出' })) { 记录(g, '支付失败：', 牌名(o)); return; }
     {
     const i = (g.临时费用修正 ?? []).findIndex((r) => r.玩家 === p
       && (!r.筛选 || 符合筛选(g, o, r.筛选)));
-    if (i >= 0) { 记录(g, '减费生效：' + o.def.全名 + ' 少付 ' + g.临时费用修正![i]!.减 + ' 点（034）'); g.临时费用修正!.splice(i, 1); }
+    if (i >= 0) { 记录(g, '减费生效：', 牌名(o), ' 少付 ', g.临时费用修正![i]!.减, ' 点（034）'); g.临时费用修正!.splice(i, 1); }
   }
     let 牺牲的: Obj | undefined;
   let 放逐的: Obj | undefined;
@@ -987,15 +1042,15 @@ function* 打出内G(g: GameState, p: number, o: Obj, 目标: 目标[], 阵地?:
     const f2 = 计.f2;
     if (f2.操作 === '放逐') {
       放逐的 = 计.选[0];
-      if (放逐的) { yield* 移到区域G(g, 放逐的, '放逐区'); 记录(g, pl.name + ' 为 ' + o.def.全名 + ' 额外放逐了 ' + 放逐的.def.全名 + '（打出费用，601.2f）'); }
+      if (放逐的) { yield* 移到区域G(g, 放逐的, '放逐区'); 记录(g, 玩家名(pl), ' 为 ', 牌名(o), ' 额外放逐了 ', 放逐的.def.全名, '（打出费用，601.2f）'); }
     } else if (f2.操作 === '弃牌') {
       if (计.选.length) { yield* 走弃牌操作G(g, p, 计.选, '（打出费用，601.2f）'); }
     } else if (f2.操作 === '牺牲') {
       牺牲的 = 计.选[0];
-      if (牺牲的) { yield* 牺牲G(g, 牺牲的); 记录(g, pl.name + ' 为 ' + o.def.全名 + ' 额外牺牲了 ' + 牺牲的.def.全名 + '（打出费用，601.2f）'); }
+      if (牺牲的) { yield* 牺牲G(g, 牺牲的); 记录(g, 玩家名(pl), ' 为 ', 牌名(o), ' 额外牺牲了 ', 牺牲的.def.全名, '（打出费用，601.2f）'); }
     } else if (f2.操作 === '横置') {
       if (计.自身) 写横置(g, o, true);
-      else for (const x of 计.选) { 写横置(g, x, true); 记录(g, pl.name + ' 为 ' + o.def.全名 + ' 额外横置了 ' + x.def.全名 + '（打出费用，601.2f）'); }
+      else for (const x of 计.选) { 写横置(g, x, true); 记录(g, 玩家名(pl), ' 为 ', 牌名(o), ' 额外横置了 ', 牌名(x), '（打出费用，601.2f）'); }
     }
   }
   const item: StackItem = 预置 ?? {
@@ -1018,15 +1073,13 @@ function* 打出内G(g: GameState, p: number, o: Obj, 目标: 目标[], 阵地?:
       记事件(g, '打出牌', { 打出的牌: 拍LKI(g, o), 打出玩家: p });
     目标落定(g, item);
     排队事件触发(g, '打出牌', p, o);
-  记录(g, pl.name + ' 打出 ' + o.def.全名 + '（费用 ' + 总费用 + (牌面费用值(o.def.打出费用) === 'X' ? '，X=' + 宣告X : '') + '）' +
-    (目标.length ? '，目标：' + 目标.map((t) => 目标名(g, t)).join('、') : '') +
-    (阵地 ? '，阵地：' + 阵地 : ''));
+  记录(g, 玩家名(pl), ' 打出 ', 牌名(o), (目标.length ? '，目标：' + 目标.map((t) => 目标名(g, t)).join('、') : ''), (阵地 ? '，阵地：' + 阵地 : ''));
 }
 
 
 export function 开始打出(g: GameState, p: number, o: Obj): StackItem | null {
   const 检查 = 能打出(g, p, o);
-  if (!检查.ok) { 记录(g, '不能打出：' + (检查.reason ?? o.def.全名)); return null; }
+  if (!检查.ok) { 记录(g, '不能打出：', (检查.reason ?? 牌名(o))); return null; }
   const item: StackItem = {
     id: g.nextStackId++, 种类: '令符', 标签: o.def.全名, 操控者: p,
     来源: null, card: o, 目标: [], 目标槽: {}, steps: [],
@@ -1305,9 +1358,12 @@ function 候选目标内(g: GameState, 操控者: number, spec: TargetSpec, 锚:
       const out: 候选[] = [];
   const list: Selector[] = spec.任一 ?? (spec.选择 ? [spec.选择] : []);
   for (const sel of list) {
-    if (取条件(sel, '种类') === '玩家' || 取条件(sel, '种类') === '对手') {
+    const 筛们 = sel.筛选 ?? [];
+    const 玩家域 = 取条件(sel, '种类') === '玩家' || 取条件(sel, '种类') === '对手'
+      || 筛们.some((c) => '属性' in c && String(c.属性) === '玩家');
+    if (玩家域) {
       const 对手式 = 取条件(sel, '种类') === '对手';
-      const 筛 = (sel.筛选 ?? []).filter((c): c is 筛选条件 => '属性' in c && c.属性 !== '种类');
+      const 筛 = 筛们.filter((c): c is 筛选条件 => '属性' in c && c.属性 !== '种类');
       for (const p of 玩家候选(g, 操控者, 筛)) {
         if (对手式 && p === 操控者) continue;
         if (是目标 && 有词玩家(g, p, '洞察') && p !== 操控者) continue;
@@ -1429,20 +1485,20 @@ export interface 进场替代 { 横置?: boolean; 面?: '明置' | '暗置'; 附
 
 export function 附属(g: GameState, 数术: Obj, 目标: number): void {
   if (数术.附属在 === 目标) return;                         const 改附 = 数术.区域 === '战场' && 数术.附属在 !== undefined;     写附属在(g, 数术, 目标);
-  if (改附) { 盖时间印记(g, 数术); 记录(g, '613.7e：' + 数术.def.全名 + ' 改附 → 新的时间印记'); }
+  if (改附) { 盖时间印记(g, 数术); 记录(g, '613.7e：', 数术.def.全名, ' 改附 → 新的时间印记'); }
   const 实体 = 目标 > 1 ? g.战场.find((x) => x.iid === 目标) : undefined;
-  记录(g, '306.4b：' + 数术.def.全名 + ' 附属于 ' + (实体 ? 实体.def.全名 : '玩家' + 目标));
+  记录(g, '306.4b：', 数术.def.全名, ' 附属于 ', (实体 ? 实体.def.全名 : '玩家' + 目标));
 }
 
 
 function 进场本体(g: GameState, o: Obj, 操控者: number, 阵地: 阵地 | null, 替代?: 进场替代): LKI | undefined {
   const pl = g.players[操控者]!;
-  const 是单位0 = 是类别(g, o, '单位');
+    const 是单位0 = 替代?.面 === '暗置' ? false : 是类别(g, o, '单位');
       let 被替任: LKI | undefined;
   if (是单位0 && 阵地) {
     const 挡 = pl.阵地[阵地];
     if (挡 && 有词(g, 挡, '坚阵')) {
-      记录(g, '702.80g：' + 挡.def.全名 + ' 具有坚阵，' + o.def.全名 + ' 不会进入战场');
+      记录(g, '702.80g：', 挡.def.全名, ' 具有坚阵，', 牌名(o), ' 不会进入战场');
       if (o.是指示物) 记录(g, '  （指示物：从未被征召）');
       else { 移到区域(g, o, '放逐区'); 记录(g, '  （是牌 → 放逐）'); }
       return undefined;
@@ -1450,7 +1506,7 @@ function 进场本体(g: GameState, o: Obj, 操控者: number, 阵地: 阵地 | 
     const 原 = 挡;
     if (原) {
       被替任 = 拍LKI(g, 原);
-      记录(g, '替任（301.9）：' + o.def.全名 + ' 替任 ' + 原.def.全名 + '（后者被放逐）');
+      记录(g, '替任（301.9）：', 牌名(o), ' 替任 ', 原.def.全名, '（后者被放逐）');
             放逐(g, 原);
     }
   }
@@ -1473,7 +1529,7 @@ function 进场本体(g: GameState, o: Obj, 操控者: number, 阵地: 阵地 | 
     if (替代?.横置 && o.面 === '明置') {
     写横置(g, o, true);
     排队单位事件触发(g, '成为横置', o);
-    记录(g, o.def.全名 + ' 横置进场（614）');
+    记录(g, 牌名(o), ' 横置进场（614）');
   }
   return 被替任;
 }
@@ -1591,7 +1647,7 @@ export function* 放逐G(g: GameState, o: Obj): Generator<请求, void, Action |
   const 名 = 有效特征(g, o).名称;
   const 快照 = 拍LKI(g, o);
   移到区域(g, o, '放逐区');      记事件(g, '放逐', { 放逐角色: 快照 });
-  记录(g, 名 + ' 被放逐');
+  记录(g, 名, ' 被放逐');
 }
 
 
@@ -1614,13 +1670,13 @@ export function 征召(g: GameState, p: number, def: CardDef, 数量: number, �
     if (def.类别.includes('单位')) {
       if (!槽 || g.players[p]!.阵地[槽]) {
         槽 = 阵地顺序.find((s2) => !g.players[p]!.阵地[s2]) ?? null;
-        if (!槽) { 记录(g, '112.6：没有空阵地，' + 名 + ' 不能进场'); continue; }
+        if (!槽) { 记录(g, '112.6：没有空阵地，', 名, ' 不能进场'); continue; }
       }
     } else 槽 = null;
     项.push({ 对象: t, 操控者: p, 阵地: 槽 });
   }
       const 出 = 批量进战场(g, 项);
-  for (const t of 出) 记录(g, '征召：' + 名 + '（' + (def.武力 ?? 0) + '/' + (def.体力上限 ?? 0) + '）进场（同时 ✓）');
+  for (const t of 出) 记录(g, '征召：', 名, '（', (def.武力 ?? 0), '/', (def.体力上限 ?? 0), '）进场（同时 ✓）');
   return 出;
 }
 
@@ -1635,8 +1691,8 @@ function 离场清理(g: GameState, o: Obj): void {
           const 离场挂载 = [...g.战场].filter((x) => x !== o && (x.佩带在 === o.iid || x.附属在 === o.iid));
   if (离场挂载.length) (o as unknown as { 离场挂载?: Obj[] }).离场挂载 = 离场挂载;
   for (const x of [...g.战场]) {
-    if (x.佩带在 === o.iid) { 写佩带在(g, x, undefined); 记录(g, x.def.全名 + ' 的佩带关系解除'); }
-    if (x.附属在 === o.iid) { 写附属在(g, x, undefined); 记录(g, x.def.全名 + ' 的附属关系解除（306.4c：宿主离场）'); }
+    if (x.佩带在 === o.iid) { 写佩带在(g, x, undefined); 记录(g, 牌名(x), ' 的佩带关系解除'); }
+    if (x.附属在 === o.iid) { 写附属在(g, x, undefined); 记录(g, 牌名(x), ' 的附属关系解除（306.4c：宿主离场）'); }
   }
               写面(g, o, '明置');
 }
@@ -1709,10 +1765,10 @@ export function 获得操控权时移动(g: GameState, o: Obj, 新操控者: num
   if (空) {
     写阵地(g, o, 空); g.players[新操控者]!.阵地[空] = o;
     迎击检查(g, o, 空, 新操控者);
-    if (旧阵地) 派发移动(g, o);       记录(g, '301.8：' + o.def.全名 + ' 移到 ' + g.players[新操控者]!.name + ' 的 ' + 空);
+    if (旧阵地) 派发移动(g, o);       记录(g, '301.8：', 牌名(o), ' 移到 ', 玩家名(g.players[新操控者]), ' 的 ', 空);
   } else {
     写阵地(g, o, null);
-    记录(g, '301.8：' + g.players[新操控者]!.name + ' 没有空阵地，' + o.def.全名 + ' 被移出阵地');
+    记录(g, '301.8：', 玩家名(g.players[新操控者]), ' 没有空阵地，', 牌名(o), ' 被移出阵地');
   }
 }
 
@@ -1722,8 +1778,7 @@ export function 同步操控权与阵地(g: GameState): void {
     if (o.区域 !== '战场' || !是类别(g, o, '单位')) continue;
     if (!o.阵地) continue;                         const 控 = 有效控制器(g, o);
     const 阵主 = 阵地所有者(g, o);
-    if (阵主 === 控) continue;                     记录(g, '301.8：' + o.def.全名 + ' 的操控权与阵地不一致（阵地属于 ' +
-      (阵主 === null ? '无人' : g.players[阵主]!.name) + '，操控者是 ' + g.players[控]!.name + '），按 301.8 搬一次');
+    if (阵主 === 控) continue;                     记录(g, '301.8：', 牌名(o), ' 的操控权与阵地不一致（阵地属于 ', (阵主 === null ? '无人' : 玩家名(g.players[阵主])), '，操控者是 ', 玩家名(g.players[控]), '），按 301.8 搬一次');
     获得操控权时移动(g, o, 控);
   }
 }
@@ -1747,7 +1802,7 @@ export function 玩家限制清单(g: GameState, p: number): { 禁止: 玩家动
   const 控 = 有效控制器(g, 牌);
   const 槽 = 阵地顺序.find((s) => !g.players[控]!.阵地[s]) ?? null;
   进战场(g, 牌, 控, 槽);
-  写整备(g, 牌, false);                                    写记忆(g, 牌, '结束时放逐', true);                       记录(g, '再起（702.69b）：' + 牌.def.全名 + ' 从墓地移回战场' + (槽 ? '（' + 槽 + '）' : '') + '，获得神速，下个结束步骤开始时放逐');
+  写整备(g, 牌, false);                                    写记忆(g, 牌, '结束时放逐', true);                       记录(g, '再起（702.69b）：', 牌.def.全名, ' 从墓地移回战场', (槽 ? '（' + 槽 + '）' : ''), '，获得神速，下个结束步骤开始时放逐');
 });
 
 
@@ -1757,7 +1812,7 @@ export function 玩家限制清单(g: GameState, p: number): { 禁止: 玩家动
   if (!装 || !目标) { 记录(g, '佩带：来源或目标不对，什么也不发生'); return; }
   if (!是类别(g, 目标, '单位')) { 记录(g, '佩带：目标不是单位（305.5）'); return; }
   写佩带在(g, 装, 目标.iid);
-  记录(g, 装.def.全名 + ' 佩带在 ' + 目标.def.全名 + ' 上（702.7b）');
+  记录(g, 装.def.全名, ' 佩带在 ', 目标.def.全名, ' 上（702.7b）');
 });
 
 
@@ -1789,10 +1844,10 @@ function 返回放逐直到(g: GameState, 来源iid: number): void {
     let 槽: 阵地 | null = null;
     if (是类别(g, card, '单位')) {
       槽 = 阵地顺序.find((s) => !g.players[当前拥有者(g, card)]!.阵地[s]) ?? null;
-      if (!槽) { 记录(g, '放逐直到：' + card.def.全名 + ' 没有空阵地，留在放逐区'); continue; }
+      if (!槽) { 记录(g, '放逐直到：', 牌名(card), ' 没有空阵地，留在放逐区'); continue; }
     }
     进战场(g, card, 当前拥有者(g, card), 槽);
-    记录(g, '放逐直到：' + card.def.全名 + ' 因来源离场返回战场');
+    记录(g, '放逐直到：', 牌名(card), ' 因来源离场返回战场');
   }
 }
 
@@ -2279,18 +2334,32 @@ function 组装宣告决定(g: GameState, src: Obj, ab: TriggeredAbility, 标签
         模式候选.push({ 索引: i, 标签: o.标签, 规格: 建规格(g, src, 目标槽们(o), 事件) });
   });
   if (模式候选.length === 0) return null;
-  return { 类型: '宣告', 标签: 标签, 来源iid: src.iid, 模式候选, 模式数量: 模式数量范围(ms) };
+  return { 类型: '宣告', 标签: 标签, 来源iid: src.iid, 模式候选, 模式数量: 模式数量范围(ms),
+    ...(ms.可选 ? { 可取消: true } : {}) };
 }
 
 
 const 堆叠项字段: Record<string, string> = { 打出阵地: 'chosenSlot' };
 
-function 定层值(g: GameState, item: StackItem, 层: Record<string, unknown>): Record<string, unknown> {
-  const 解 = (v: unknown): unknown => (typeof v === 'number' || v === undefined ? v
-    : 取值(g, item.操控者, v as never, item.来源 ?? undefined, 记忆宿主(item) ?? undefined, item.宣告X, item.事件, item));
+/**
+ * 持续效应创建时把层里的动态值求成具体数字。
+ * 依据 613：层只在创建它的那一刻读取表达式（有一次性的来源与事件上下文），
+ * 创建之后不再回头求值。求不出来就整个效应不创建，不留下半个错误数值。
+ */
+function 定层值(g: GameState, item: StackItem, 层: Record<string, unknown>): Record<string, unknown> | null {
+  const scope = 构造作用域(g, item, item.事件, item.来源 ?? item.card ?? null);
+  const 数值键 = ['定义武力', '定义体力', '设定武力', '设定体力', '增减武力', '增减体力'] as const;
   const out = { ...层 } as Record<string, unknown>;
-  if (层['增减武力'] !== undefined && typeof 层['增减武力'] !== 'number') out['增减武力'] = 解(层['增减武力']);
-  if (层['增减体力'] !== undefined && typeof 层['增减体力'] !== 'number') out['增减体力'] = 解(层['增减体力']);
+  for (const 键 of 数值键) {
+    const v = out[键];
+    if (v === undefined || typeof v === 'number') continue;
+    const 结果 = 求值(g, scope, v as never);
+    if (typeof 结果 !== 'number') {
+      记录(g, '持续：层「', 键, '」求值失败，整个效应跳过');
+      return null;
+    }
+    out[键] = 结果;
+  }
   return out;
 }
 
@@ -2372,9 +2441,9 @@ export function* 把待触发放进堆叠G(g: GameState, opts: 时机选项, 步
         if (序.length === 同.length) {
                     const 排好 = [...同].sort((a, b) => 序.indexOf(a.id!) - 序.indexOf(b.id!));
           g.pending = [...排好, ...g.pending.filter((t) => 谁的(t) !== 头)];
-          记录(g, '同时触发：' + g.players[头]!.name + ' 决定的顺序 —— ' + 排好.map((t) => t.标签).join(' → '));
+          记录(g, '同时触发：', 玩家名(g.players[头]), ' 决定的顺序 —— ', 排好.map((t) => t.标签).join(' → '));
         } else {
-          记录(g, '同时触发的顺序没答全（' + 序.length + '/' + 同.length + '），按原顺序放进堆叠');
+          记录(g, '同时触发的顺序没答全（', 序.length, '/', 同.length, '），按原顺序放进堆叠');
         }
       }
     }
@@ -2387,7 +2456,7 @@ export function* 把待触发放进堆叠G(g: GameState, opts: 时机选项, 步
     if (!ab || (t.来源.区域 !== '战场' && !t.允许离场)) { g.pending.shift(); continue; }
         if (ab.限制 === '每回合一次' && 本回合触发过的能力(t.来源, g.turn).includes(t.abilityIndex)) {
       g.pending.shift();
-      记录(g, t.标签 + '：本回合已经触发过，跳过');
+      记录(g, t.标签, '：本回合已经触发过，跳过');
       continue;
     }
     const 有模式 = !!ab.模式;
@@ -2397,13 +2466,13 @@ export function* 把待触发放进堆叠G(g: GameState, opts: 时机选项, 步
       const 缺 = 规格们.some((sp) => sp.候选.length < sp.数量.最小);
       if (缺) {
         g.pending.shift();
-        记录(g, t.标签 + '：没有合法目标，从堆叠移除（603.3f）');
+        记录(g, t.标签, '：没有合法目标，从堆叠移除（603.3f）');
         continue;
       }
     }
     if (!决定) {
       g.pending.shift();
-            if (有模式 && !t.预选) { 记录(g, t.标签 + '：没有可选模式，从堆叠移除（603.3f）'); continue; }
+            if (有模式 && !t.预选) { 记录(g, t.标签, '：没有可选模式，从堆叠移除（603.3f）'); continue; }
       const it = 造触发式堆叠项(g, t.来源, ab, t.标签, t.事件, undefined, t.预选, t.操控者);
 
       if (it) { if (t.记忆) it.记忆 = { ...t.记忆 }; for (const v of t.预选?.目标 ?? []) 记目标实例(it, v as 目标); 堆叠加(g, it); 目标落定(g, it); if (ab.限制 === '每回合一次') 记一次触发(g, t.来源, t.abilityIndex); 放入++; }
@@ -2411,24 +2480,24 @@ export function* 把待触发放进堆叠G(g: GameState, opts: 时机选项, 步
     }
     const 答 = yield { 玩家: t.操控者 ?? 有效控制器(g, t.来源), 时机: opts, 步骤, 决定 };
     g.pending.shift();
-    if (!答 || 答.种类 !== '宣告') { 记录(g, t.标签 + '：未宣告，能力从堆叠移除'); continue; }
+    if (!答 || 答.种类 !== '宣告') { 记录(g, t.标签, '：未宣告，能力不进入堆叠'); continue; }
     
     let 目标答 = 答.目标 ?? [];
     let 模式们: number[] | undefined;
     if (ab.模式) {
       模式们 = 模式数组(答.模式);
-      if (!模式们 || !模式们.length) { 记录(g, t.标签 + '：没有选模式，从堆叠移除（603.3f）'); continue; }
+      if (!模式们 || !模式们.length) { 记录(g, t.标签, '：没有选模式，能力不进入堆叠（603.3c）'); continue; }
       模式们 = [...模式们].sort((a, b) => a - b);
       const 范围 = 模式数量范围(ab.模式);
-      if (模式们.length < 范围.最小 || 模式们.length > 范围.最大) { 记录(g, t.标签 + '：模式数量不合法，从堆叠移除（603.3f）'); continue; }
-      if (!ab.模式.可重复 && new Set(模式们).size !== 模式们.length) { 记录(g, t.标签 + '：同一模式不能重复选，从堆叠移除（700.2e）'); continue; }
+      if (模式们.length < 范围.最小 || 模式们.length > 范围.最大) { 记录(g, t.标签, '：模式数量不合法，从堆叠移除（603.3f）'); continue; }
+      if (!ab.模式.可重复 && new Set(模式们).size !== 模式们.length) { 记录(g, t.标签, '：同一模式不能重复选，从堆叠移除（700.2e）'); continue; }
       const 规格们 = 模式目标规格(g, t.来源, ab, 模式们);
       if (规格们.length) {
         const 控0 = 有效控制器(g, t.来源);
-        if (!能填满所有槽(g, 控0, { 槽: 规格们 }, t.来源)) { 记录(g, t.标签 + '：没有合法目标，从堆叠移除（603.3f）'); continue; }
+        if (!能填满所有槽(g, 控0, { 槽: 规格们 }, t.来源)) { 记录(g, t.标签, '：没有合法目标，从堆叠移除（603.3f）'); continue; }
         const 答2 = yield { 玩家: t.操控者 ?? 有效控制器(g, t.来源), 时机: opts, 步骤,
           决定: { 类型: '宣告', 标签: t.标签, 来源iid: t.来源.iid, 规格: 建规格(g, t.来源, 规格们, t.事件, ab.目标) } };
-        if (!答2 || 答2.种类 !== '宣告') { 记录(g, t.标签 + '：未宣告目标，能力从堆叠移除'); continue; }
+        if (!答2 || 答2.种类 !== '宣告') { 记录(g, t.标签, '：未宣告目标，能力从堆叠移除'); continue; }
         目标答 = 答2.目标 ?? [];
       }
     }
@@ -2445,7 +2514,7 @@ export function* 把待触发放进堆叠G(g: GameState, opts: 时机选项, 步
     })();
         {
       const 名们 = 预选.目标.map((x) => 目标名(g, x as 目标)).filter((x) => !!x);
-      if (名们.length) 记录(g, t.标签 + '：目标 ' + 名们.join('、'));
+      if (名们.length) 记录(g, t.标签, '：目标 ', 名们.join('、'));
     }
     const it = 造触发式堆叠项(g, t.来源, ab, t.标签, t.事件, { 模式: 模式们, 步骤目标: 目标答 }, 预选, t.操控者);
 
@@ -2455,16 +2524,66 @@ export function* 把待触发放进堆叠G(g: GameState, opts: 时机选项, 步
 }
 
 
+/** 结算一个令符：内部需要玩家决定时就地 yield 并等待回答，同一帧继续（不再靠重入）。 */
+
+
+/** 执行一个堆叠项的步骤：遇到需要玩家的决定时就地 yield，回答后在同一帧继续重跑该步。 */
+
+
+/**
+ * 一次结算过程中的临时状态：步骤进度、面板答案、可选门结果、复制链、替代顺序等。
+ * 它属于这一次结算本身，不属于堆叠项的数据，所以不放在 StackItem 上。
+ * 以堆叠项为键存放在模块内，结算结束即随对象一起被回收。
+ */
+export interface 结算上下文 {
+  待放战场?: Obj[];
+  待放战场控?: number;
+  子步?: { 步: number; 子: number };
+  本次选择?: (Obj | number | string)[];
+  本次支付源?: number[];
+  观星已问顶?: boolean;
+  观星已问底?: boolean;
+  观星顶?: Obj[];
+  观星底?: Obj[];
+  观星已派?: boolean;
+  步骤游标?: number;
+  可选结果?: Record<string, boolean>;
+  可选当前?: { 结果: string; 结束: number };
+  改目标?: { 栈id: number; 索引: number };
+  复制已选?: boolean;
+  复制效应?: string;
+  复制已用?: string[];
+  事件替代序?: string[];
+  选者们?: number[];
+  选已答?: unknown[][];
+  选当前?: number;
+  征召已问?: boolean;
+  曾占阵地?: boolean;
+  移到进度?: number;
+  进场位们?: string[];
+  重复轮?: Record<number, number>;
+}
+
+const 结算上下文表 = new WeakMap<StackItem, 结算上下文>();
+
+/** 取当前堆叠项的结算上下文（懒建）。 */
+export function 上下文(item: StackItem): any {
+  return 取上下文(item);
+}
+
+function 取上下文(item: StackItem): Record<string, any> {
+  let c = 结算上下文表.get(item);
+  if (!c) { c = {}; 结算上下文表.set(item, c); }
+  return c;
+}
+
+
 export function* 结算堆叠顶G(g: GameState): Generator<请求, boolean, Action | null> {
   const item = g.stack[g.stack.length - 1];
   if (!item) return true;
-        if (item.已开始 && item.本次选择 && item.种类 === '令符') {
-    if (!(yield* 结算令符G(g, item))) return false;
-    堆叠弹出(g); 收尾堆叠项(g, item); return true;
-  }
-  if (!item.已开始) {
-    item.已开始 = true;
-        if (!目标仍合法(g, item)) { 记录(g, item.标签 + ' 因目标全部非法而被规则取消'); 堆叠弹出(g); 收尾堆叠项(g, item); return true; }
+  {
+    记录(g, '结算：', (item.种类 === '令符' ? (牌名(item.card) ?? item.标签) : item.标签));
+        if (!目标仍合法(g, item)) { 记录(g, item.标签, ' 因目标全部非法而被规则取消'); 堆叠弹出(g); 收尾堆叠项(g, item); return true; }
                 if (item.待定目标 && item.待定目标.length) {
       const 锚 = item.来源 ?? item.card ?? null;
       const 控 = 锚 && typeof 锚 !== 'number' ? 有效控制器(g, 锚) : item.操控者;
@@ -2491,18 +2610,18 @@ export function* 结算堆叠顶G(g: GameState): Generator<请求, boolean, Acti
         for (const sp of item.待定目标) for (const c of 候选目标(g, 控, sp, 锚 as Obj | null, true, 事件角色(g, item.事件))) 合法集.add(c.obj ?? c.玩家);
         const 前 = item.目标.length;
         item.目标 = item.目标.filter((t) => 合法集.has(t));
-        if (item.目标.length !== 前) 记录(g, item.标签 + '：挑中的目标不合法（不在候选里），已剔除');
+        if (item.目标.length !== 前) 记录(g, item.标签, '：挑中的目标不合法（不在候选里），已剔除');
                 for (const k of Object.keys(item.目标槽 ?? {})) if (!合法集.has(item.目标槽![k])) delete item.目标槽![k];
       }
       const 缺 = item.待定目标 !== undefined && item.待定目标.length > 0
         && item.待定目标.some((sp) => 候选目标(g, 控, sp, 锚 as Obj | null).length < sp.数量.最小);
-      if (缺) { 记录(g, item.标签 + '：没有合法目标，从堆叠移除（603.3f），不结算'); 堆叠弹出(g); 收尾堆叠项(g, item); return true; }
+      if (缺) { 记录(g, item.标签, '：没有合法目标，从堆叠移除（603.3f），不结算'); 堆叠弹出(g); 收尾堆叠项(g, item); return true; }
     }
     if (item.种类 === '令符') {
-      if (!(yield* 结算令符G(g, item))) return false;            堆叠弹出(g); 收尾堆叠项(g, item); return true;
+      yield* 结算令符G(g, item);            堆叠弹出(g); 收尾堆叠项(g, item); return true;
     }
       }
-  if (!(yield* 执行步骤G(g, item))) return false;              堆叠弹出(g);
+  yield* 执行步骤G(g, item);              堆叠弹出(g);
   收尾堆叠项(g, item);
   return true;
 }
@@ -2510,9 +2629,9 @@ export function* 结算堆叠顶G(g: GameState): Generator<请求, boolean, Acti
 
 
 function 可选完成(item: StackItem, 成功: boolean): void {
-  if (!item.可选当前) return;
-  (item.可选结果 ??= {})[item.可选当前.结果] = 成功;
-  item.可选当前 = undefined;
+  if (!上下文(item).可选当前) return;
+  (上下文(item).可选结果 ??= {})[上下文(item).可选当前.结果] = 成功;
+  上下文(item).可选当前 = undefined;
 }
 
 
@@ -2552,8 +2671,9 @@ function 同步驱动<E>(it: Generator<请求, E, Action | null>): E {
   let r = it.next(null);
   while (!r.done) {
     const 请 = r.value as 请求;
-    const 决 = (请 as { 决定?: { 候选?: { 键: string | number }[] } }).决定;
-    const 选 = 决?.候选?.length ? [决.候选[0]!.键] : undefined;
+    const 决 = (请 as { 决定?: { 候选?: { 键: string | number }[]; 数量?: { 最小?: number; 最大?: number } } }).决定;
+    const 要 = Math.max(1, 决?.数量?.最小 ?? 1);
+    const 选 = 决?.候选?.length ? 决.候选.slice(0, Math.min(要, 决.候选.length)).map((c) => c.键) : undefined;
     r = it.next(选 ? ({ 种类: '决定', 选 } as unknown as Action) : ({ 种类: '让过' } as unknown as Action));
   }
   return r.value;
@@ -2561,32 +2681,32 @@ function 同步驱动<E>(it: Generator<请求, E, Action | null>): E {
 
 
 function* 执行步骤G(g: GameState, item: StackItem): Generator<请求, boolean, Action | null> {
-  item.步骤游标 ??= 0;
-      if (item.待放战场 && item.待放战场.length) {
-    const 待 = item.待放战场[0]!;
-    const 控 = item.待放战场控 ?? item.操控者;
-    let 阵地: 阵地 | null = (item.本次选择 && typeof item.本次选择[0] === 'string') ? item.本次选择[0] as 阵地 : null;
-    if (阵地) item.本次选择 = undefined;
+  上下文(item).步骤游标 ??= 0;
+  while (上下文(item).待放战场 && 上下文(item).待放战场.length) {
+    const 待 = 上下文(item).待放战场[0]!;
+    const 控 = 上下文(item).待放战场控 ?? item.操控者;
+    let 阵地: 阵地 | null = (上下文(item).本次选择 && typeof 上下文(item).本次选择[0] === 'string') ? 上下文(item).本次选择[0] as 阵地 : null;
+    if (阵地) 上下文(item).本次选择 = undefined;
     if (!阵地) {
       const 空 = 阵地顺序.filter((s2) => !g.players[控]!.阵地[s2]);
       if (!空.length) {
-        记录(g, '301.10：没有可用的阵地，' + 待.def.全名 + ' 留在当前区域');
-        item.待放战场.shift();
-        if (!item.待放战场.length) { item.待放战场 = undefined; item.待放战场控 = undefined; }
-        return yield* 执行步骤G(g, item);
+        记录(g, '301.10：没有可用的阵地，', 待.def.全名, ' 留在当前区域');
+        上下文(item).待放战场.shift();
+        if (!上下文(item).待放战场.length) { 上下文(item).待放战场 = undefined; 上下文(item).待放战场控 = undefined; }
+        continue;
       }
-      item.待选择 = { 类型: '选', 选什么: '阵地',
+      yield* 问面板G(g, item, { 类型: '选', 选什么: '阵地',
         标签: '301.11：为 ' + 待.def.全名 + ' 选择一个进战场的阵地（' + g.players[控]!.name + ' 的空阵地）',
-        玩家: 控, 数量: { 最小: 1, 最大: 1 }, 候选: 空.map((x) => ({ 键: x, 名称: x })) };
-      return false;
+        玩家: 控, 数量: { 最小: 1, 最大: 1 }, 候选: 空.map((x) => ({ 键: x, 名称: x })) } as never);
+      continue;
     }
     进战场(g, 待, 控, 阵地);
-    记录(g, 待.def.全名 + ' 被放进战场（' + 阵地 + '）');
-    item.待放战场.shift();
-    if (!item.待放战场.length) { item.待放战场 = undefined; item.待放战场控 = undefined; }
+    记录(g, 待.def.全名, ' 被放进战场（', 阵地, '）');
+    上下文(item).待放战场.shift();
+    if (!上下文(item).待放战场.length) { 上下文(item).待放战场 = undefined; 上下文(item).待放战场控 = undefined; }
   }
-  while (item.步骤游标 < item.steps.length) {
-    const 步骤: ResolveStep = item.steps[item.步骤游标]!;
+  while (上下文(item).步骤游标 < item.steps.length) {
+    const 步骤: ResolveStep = item.steps[上下文(item).步骤游标]!;
     
     const 步骤选 = (步骤 as { 选?: Selector }).选;
     const 自带选 = 步骤选 && 步骤.操作 !== '查看'
@@ -2595,72 +2715,71 @@ function* 执行步骤G(g: GameState, item: StackItem): Generator<请求, boolea
         const 步可选: true | { 结果?: string; 标签?: string } | undefined =
       (步骤 as { 可选?: true | { 结果?: string; 标签?: string } }).可选;
     if (步可选 !== undefined) {
-      const 结果键 = typeof 步可选 === 'object' && 步可选.结果 ? 步可选.结果 : '@可选' + item.步骤游标;
-      const 已有 = item.可选结果?.[结果键];
-      if (已有 === false) { item.步骤游标++; continue; }
+      const 结果键 = typeof 步可选 === 'object' && 步可选.结果 ? 步可选.结果 : '@可选' + 上下文(item).步骤游标;
+      const 已有 = 上下文(item).可选结果?.[结果键];
+      if (已有 === false) { 上下文(item).步骤游标++; continue; }
       if (已有 !== true) {
         const 有互动 = 会自己选择(步骤) || !!自带选;
         if (有互动) {
-          item.可选当前 = { 结果: 结果键, 结束: item.步骤游标 + 1 };
+          上下文(item).可选当前 = { 结果: 结果键, 结束: 上下文(item).步骤游标 + 1 };
         } else {
-          item.可选当前 = { 结果: 结果键, 结束: item.步骤游标 + 1 };
-          item.待选择 = { 类型: '选', 选什么: '选项', 玩家: item.操控者,
+          上下文(item).可选当前 = { 结果: 结果键, 结束: 上下文(item).步骤游标 + 1 };
+          yield* 问面板G(g, item, { 类型: '选', 选什么: '选项', 玩家: item.操控者,
             标签: (typeof 步可选 === 'object' && 步可选.标签) ? 步可选.标签 : '你可以这样做：',
             数量: { 最小: 1, 最大: 1 }, 可选确认: true,
-            候选: [{ 键: '接受', 名称: '这样做' }, { 键: '放弃', 名称: '不这样做' }] };
-          return false;
+            候选: [{ 键: '接受', 名称: '这样做' }, { 键: '放弃', 名称: '不这样做' }] } as never);
+          if (上下文(item).可选结果?.[结果键] === false) continue;
         }
       }
     }
-        const 实例 = item.步骤模式?.[item.步骤游标];
+        const 实例 = item.步骤模式?.[上下文(item).步骤游标];
     if (item.步骤模式) {
       if (item.当前模式 !== (实例 === -1 ? undefined : 实例)) item.上一步生效 = false;
       item.当前模式 = 实例 === -1 ? undefined : 实例;
     }
     
     if (步骤.条件 !== undefined && !判断(g, item.操控者, 步骤.条件, item.来源 ?? item.card ?? undefined, item)) {
-      if (步骤.操作 === '条件执行') 记录(g, (item.标签 ?? '') + '：条件不成立，这一段跳过');
+      if (步骤.操作 === '条件执行') { /* 条件不成立：静默跳过这一段 */ }
       item.上一步生效 = false;
-      item.步骤游标++;
+      上下文(item).步骤游标++;
       continue;
     }
       const 互动 = 找互动引用(步骤) ?? 自带选;
   {
     const 多 = item as unknown as { 选者们?: number[]; 选已答?: unknown[][]; 选当前?: number };
-    if (item.本次选择 && 多.选者们 && 多.选者们.length > 1) {
-      (多.选已答 ??= []).push(item.本次选择);
-      item.本次选择 = undefined;
+    if (上下文(item).本次选择 && 多.选者们 && 多.选者们.length > 1) {
+      (多.选已答 ??= []).push(上下文(item).本次选择);
+      上下文(item).本次选择 = undefined;
       多.选当前 = (多.选当前 ?? 0) + 1;
       if (多.选当前 >= 多.选者们.length) {
-        item.本次选择 = 多.选已答.flat() as never;
+        上下文(item).本次选择 = 多.选已答.flat() as never;
         多.选者们 = undefined; 多.选已答 = undefined; 多.选当前 = undefined;
       }
     }
   }
-      if (!item.本次选择) {
+      if (!上下文(item).本次选择) {
       const r = 找互动引用(步骤) ?? 自带选;
       if (r) {
-
         const 多2 = item as unknown as { 选者们?: number[]; 选当前?: number };
         const 选者们2 = r.选.玩家 !== undefined ? 解析玩家们(g, item, r.选.玩家) : [item.操控者];
         if (r.选.玩家 !== undefined) { 多2.选者们 = 选者们2; 多2.选当前 = 多2.选当前 ?? 0; }
         const 当前选者 = (多2.选者们 ?? 选者们2)[多2.选当前 ?? 0] ?? item.操控者;
         if (r.选.玩家 !== undefined) 存记忆(g, item, '当前玩家', 当前选者);
-                                if (r.选.域 === '阵地') {
+        if (r.选.域 === '阵地') {
           const 主 = item.操控者;
           const 条件 = r.选.筛选 ?? [];
           const 候 = 阵地顺序.filter((w) => 符合域({ g, 控制器: 主, 半场: 主, 锚: item.来源 ?? item.card ?? null, item }, w, '阵地', 条件));
           const 挑数 = r.选.数量 === '全部' ? { 最小: 候.length, 最大: 候.length } : (r.选.数量 ?? { 最小: 1, 最大: 1 });
           if (!候.length) {
-            if (item.可选当前) { item.待选择 = { 类型: '选', 选什么: '阵地', 标签: r.标签 ?? '选择一个阵地', 玩家: 当前选者, 候选: [], 数量: 挑数, 可取消: true }; return false; }
+            if (上下文(item).可选当前) { yield* 问面板G(g, item, { 类型: '选', 选什么: '阵地', 标签: r.标签 ?? '选择一个阵地', 玩家: 当前选者, 候选: [], 数量: 挑数, 可取消: true } as never); continue; }
             记录(g, '选阵地：没有可选的阵地，这一步跳过');
-            item.步骤游标++;
+            上下文(item).步骤游标++;
             continue;
           }
-          item.待选择 = { 类型: '选', 选什么: '阵地', 标签: r.标签 ?? '选择一个阵地', 玩家: 当前选者,
+          yield* 问面板G(g, item, { 类型: '选', 选什么: '阵地', 标签: r.标签 ?? '选择一个阵地', 玩家: 当前选者,
             候选: 候.map((w) => ({ 键: w, 名称: w })), 数量: 挑数,
-            ...(挑数.最小 === 0 ? { 可取消: true } : {}), ...(item.可选当前 ? { 可取消: true } : {}) };
-          return false;
+            ...(挑数.最小 === 0 ? { 可取消: true } : {}), ...(上下文(item).可选当前 ? { 可取消: true } : {}) } as never);
+          continue;
         }
         const 于牌 = r.于
           ? 解析受方(g, item, r.于).filter((x): x is Obj => typeof x !== 'number')
@@ -2673,40 +2792,49 @@ function* 执行步骤G(g: GameState, item: StackItem): Generator<请求, boolea
         const 有效候选 = 候选.filter((c): c is { obj: Obj; 玩家: null } | { obj: null; 玩家: number } =>
           !!c.obj || typeof c.玩家 === 'number');
         const 看 = 于牌.length ? { 查看: 于牌.map((c) => ({ 键: c.iid, 名称: c.def.全名 })) } : {};
-                const 挑数 = r.数量 === '全部'
+        const 挑数 = r.数量 === '全部'
           ? { 最小: 有效候选.length, 最大: 有效候选.length }
           : (r.数量 ?? { 最小: 1, 最大: 1 });
         if (有效候选.length === 0) {
-          if (item.可选当前) {
-                        item.待选择 = { 类型: '选', 选什么: '物件', 标签: r.标签 ?? '选择',
-              玩家: 当前选者, 候选: [], 数量: 挑数, 可取消: true, ...看 };
-            return false;
+          if (上下文(item).可选当前) {
+            yield* 问面板G(g, item, { 类型: '选', 选什么: '物件', 标签: r.标签 ?? '选择', 玩家: 当前选者, 候选: [], 数量: 挑数, 可取消: true, ...看 } as never);
+            continue;
           }
           记录(g, '选：没有可选的物件，这一步跳过');
-          item.步骤游标++;
+          上下文(item).步骤游标++;
           continue;
         }
         const 全玩家 = 有效候选.every((c) => !!c.obj === false && typeof c.玩家 === 'number');
-        item.待选择 = { 类型: '选', 选什么: 全玩家 ? '玩家' : '物件', 标签: r.标签 ?? '选择一个物件', 玩家: 当前选者,
+        yield* 问面板G(g, item, { 类型: '选', 选什么: 全玩家 ? '玩家' : '物件', 标签: r.标签 ?? '选择一个物件', 玩家: 当前选者,
           候选: 有效候选.map((c) => c.obj
             ? { 键: c.obj.iid, 名称: c.obj.def.全名 }
             : { 键: '玩家' + c.玩家, 名称: g.players[c.玩家]?.name ?? '玩家' + c.玩家 }),
           数量: 挑数,
           ...看,
-          ...(item.可选当前 ? { 可取消: true } : {}) };
-        return false;
+          ...(上下文(item).可选当前 ? { 可取消: true } : {}) } as never);
+        continue;
       }
     }
-        if (互动 && item.本次选择 !== undefined) 写到记忆(g, item, 互动.记到, item.本次选择);
+        if (互动 && 上下文(item).本次选择 !== undefined) 写到记忆(g, item, 互动.记到, 上下文(item).本次选择);
     yield* 执行一步G(g, item, 步骤);
-    if (item.待选择) return false;
+    if (item.待选择) { const d = item.待选择; yield* 问面板G(g, item, d); continue; }
             const 记到受方 = typeof 步骤.记到 === 'object' && 步骤.记到?.存到 === '受方';
     if (步骤.记到 !== undefined && !记到受方) 写到记忆(g, item, 步骤.记到, item.产物);
     item.产物 = undefined;
-    item.步骤游标++;
-            if (互动) item.本次选择 = undefined;
+    上下文(item).步骤游标++;
+            if (互动) 上下文(item).本次选择 = undefined;
   }
   return true;
+}
+
+
+/** 原位问一次面板：设置待选择 → yield 请求 → 应用答案（同一生成器帧内，不再靠重入）。 */
+function* 问面板G(g: GameState, item: StackItem, 面板: NonNullable<StackItem['待选择']>): Generator<请求, void, Action | null> {
+  item.待选择 = 面板;
+  const 答 = yield { 玩家: 面板.玩家 ?? item.操控者,
+    时机: { 允许打领土: false, 允许通常时机: false } as 时机选项,
+    步骤: 面板.标签 ?? item.标签, 决定: 面板 as never } as 请求;
+  应用选择(g, item, 答);
 }
 
 
@@ -2718,45 +2846,45 @@ export function 应用选择(g: GameState, item: StackItem, 答: Action | null):
   if (d.类型 === '选' && d.可选确认) {
             const 拒 = 选.includes('放弃') || !!(答 && 答.种类 === '决定' && 答.接受 === false);
     const 做 = !拒 && (选.includes('接受') || !!(答 && 答.种类 === '决定' && 答.接受 === true));
-    if (item.可选当前) {
-      (item.可选结果 ??= {})[item.可选当前.结果] = 做;
-      const 结束 = item.可选当前.结束;
-      item.可选当前 = undefined;
-      if (!做) item.步骤游标 = 结束;
+    if (上下文(item).可选当前) {
+      (上下文(item).可选结果 ??= {})[上下文(item).可选当前.结果] = 做;
+      const 结束 = 上下文(item).可选当前.结束;
+      上下文(item).可选当前 = undefined;
+      if (!做) 上下文(item).步骤游标 = 结束;
     }
     return;
   }
-  if (item.可选当前 && d.类型 === '选') {
+  if (上下文(item).可选当前 && d.类型 === '选') {
         const 最少 = d.数量?.最小 ?? 1;
     const 取消 = !答 || (答.种类 === '决定' && 答.接受 === false) || 选.length < 最少;
     if (取消) {
-      (item.可选结果 ??= {})[item.可选当前.结果] = false;
+      (上下文(item).可选结果 ??= {})[上下文(item).可选当前.结果] = false;
       item.上一步生效 = false;
-      item.本次选择 = undefined;
+      上下文(item).本次选择 = undefined;
       item.产物 = undefined;
-      item.步骤游标 = item.可选当前.结束;
-      item.可选当前 = undefined;
+      上下文(item).步骤游标 = 上下文(item).可选当前.结束;
+      上下文(item).可选当前 = undefined;
       return;
     }
-    (item.可选结果 ??= {})[item.可选当前.结果] = true;
-    item.可选当前 = undefined;
+    (上下文(item).可选结果 ??= {})[上下文(item).可选当前.结果] = true;
+    上下文(item).可选当前 = undefined;
   }
-  if (item.可选当前 && d.类型 === '搜寻') {
+  if (上下文(item).可选当前 && d.类型 === '搜寻') {
     const 明确取消 = 选.some((x) => x === '@可选取消');
     if (明确取消 || !答) {
-      (item.可选结果 ??= {})[item.可选当前.结果] = false;
-      item.步骤游标 = item.可选当前.结束;
-      item.可选当前 = undefined;
+      (上下文(item).可选结果 ??= {})[上下文(item).可选当前.结果] = false;
+      上下文(item).步骤游标 = 上下文(item).可选当前.结束;
+      上下文(item).可选当前 = undefined;
       return;
     }
-        (item.可选结果 ??= {})[item.可选当前.结果] = true;
-    item.可选当前 = undefined;
+        (上下文(item).可选结果 ??= {})[上下文(item).可选当前.结果] = true;
+    上下文(item).可选当前 = undefined;
   }
-  const 步骤 = item.steps[item.步骤游标!] as { 去处?: string; 从?: string[]; 玩家?: number } | undefined;
+  const 步骤 = (item.steps ?? [])[上下文(item).步骤游标 ?? 0] as { 去处?: string; 从?: string[]; 玩家?: number } | undefined;
   if (false) {
 
   } else if (d.类型 === '查看') {
-                    item.本次选择 = [];
+                    上下文(item).本次选择 = [];
     return;
   } else if (d.类型 === '选') {
             const 找 = (键: number | string): Obj | number | string => {
@@ -2769,16 +2897,16 @@ export function 应用选择(g: GameState, item: StackItem, 答: Action | null):
         ?? g.players.flatMap((p) => [...p.hand, ...p.library, ...p.graveyard]).find((x) => x.iid === 键)
         ?? (item.暂存 ?? []).find((x) => x.iid === 键)              ?? g.放逐区.find((x) => x.iid === 键) ?? 键;
     };
-    item.本次选择 = 选.map(找);
+    上下文(item).本次选择 = 选.map(找);
         const 源 = (答 as unknown as { 支付源?: number[] }).支付源;
-    if (Array.isArray(源) && 源.length) item.本次支付源 = 源;
-                  const 选名 = item.本次选择
+    if (Array.isArray(源) && 源.length) 上下文(item).本次支付源 = 源;
+        const 选名 = ((上下文(item).本次选择 ?? []) as (Obj | number | string)[])
         .map((x) => (typeof x === 'number' ? String(x) : typeof x === 'string' ? x : x.def.全名)).join('、');
       if (d.等双方确认) {  }
-      else if ((d.数量?.最大 ?? 0) === 0) 记录(g, g.players[d.玩家]!.name + ' 看完并确认');
-      else 记录(g, g.players[d.玩家]!.name + ' 选了 ' + (选名 || '（没有）'));
+      else if ((d.数量?.最大 ?? 0) === 0) 记录(g, 玩家名(g.players[d.玩家]), ' 看完并确认');
+      else 记录(g, 玩家名(g.players[d.玩家]), ' 选了 ', (选名 || '（没有）'));
     return;                                     } else if (d.类型 === '搜寻') 完成搜寻(g, item, d, 步骤 ?? {}, 选.filter((x): x is number => typeof x === 'number'));
-  item.步骤游标 = (item.步骤游标 ?? 0) + 1;
+  上下文(item).步骤游标 = (上下文(item).步骤游标 ?? 0) + 1;
 }
 
 
@@ -2796,7 +2924,7 @@ function 完成搜寻(g: GameState, item: StackItem, d: Extract<NonNullable<Stac
   const 可取 = new Set(d.候选.map((c) => c.iid));     const 取: Obj[] = [];
   for (const uid of 定选) {
     if (!可取.has(uid)) {
-                        记录(g, '⚠ 内部异常：选择里出现了不在候选内的牌（uid ' + uid + '），已忽略');
+                        记录(g, '⚠ 内部异常：选择里出现了不在候选内的牌（uid ', uid, '），已忽略');
       continue;
     }
     for (const 区 of 全区域) {
@@ -2805,14 +2933,14 @@ function 完成搜寻(g: GameState, item: StackItem, d: Extract<NonNullable<Stac
     }
   }
   if (取.length === 0) {
-        记录(g, pl.name + ' 从' + d.区域 + '搜寻：没有找到任何牌' + (d.可放弃 ? '（701.17b：可以选择不找出来）' : ''));
+        记录(g, 玩家名(pl), ' 从', d.区域, '搜寻：没有找到任何牌', (d.可放弃 ? '（701.17b：可以选择不找出来）' : ''));
     return;
   }
   for (const c of 取) {
                 if (步骤.去处 === '暂存') { 移到区域(g, c, '暂存'); (item.暂存 ??= []).push(c); }
     else if (步骤.去处 === '牌库顶') 移到区域(g, c, '牌库');
                                     else if (步骤.去处 === '战场') {
-      if (是类别(g, c, '单位')) { (item.待放战场 ??= []).push(c); item.待放战场控 = pl.index; }
+      if (是类别(g, c, '单位')) { (上下文(item).待放战场 ??= []).push(c); 上下文(item).待放战场控 = pl.index; }
       else 进战场(g, c, pl.index, null);
     }
         else if (步骤.去处 === '墓地') 置入墓地(g, c);
@@ -2825,7 +2953,7 @@ function 完成搜寻(g: GameState, item: StackItem, d: Extract<NonNullable<Stac
     item.产物 = 取;
   if (步骤.记到 !== undefined) 写到记忆(g, item, 步骤.记到, 取);
   item.产物 = undefined;
-    记录(g, pl.name + ' 从' + d.区域 + '搜寻到 ' + 取.length + ' 张牌（未展示，' + 去向 + '）');
+    记录(g, 玩家名(pl), ' 从', d.区域, '搜寻到 ', 取.length, ' 张牌（未展示，', 去向, '）');
 }
 
 
@@ -2838,7 +2966,7 @@ function 收尾判定(g: GameState, item: StackItem): void {
     if (库 && 库[库.length - 1] === 牌) {
       库.pop();
       库.unshift(牌);
-      记录(g, 牌.def.全名 + '（判定牌）仍在牌库顶 → 置于牌库底（701.25a）');
+      记录(g, 牌.def.全名, '（判定牌）置于牌库底');
     }
   }
   item.判定牌 = undefined;
@@ -2893,83 +3021,86 @@ function 找作为复制们(g: GameState, o: Obj): 复制进场项[] {
 function* 结算令符G(g: GameState, item: StackItem): Generator<请求, boolean, Action | null> {
   const o = item.card!;
   const p = item.操控者;
-  记录(g, '结算：' + o.def.全名);
+  /* 结算日志在 结算堆叠顶G/结算顶端G 首次进入时记录，这里不再重复 */
   if (o.def.类别.includes('单位')) {
                         let 阵地 = item.chosenSlot ?? null;
-    if (!阵地 && item.本次选择 && typeof item.本次选择[0] === 'string') {
-      阵地 = item.本次选择[0] as 阵地;
-      item.本次选择 = undefined;
+    if (!阵地 && 上下文(item).本次选择 && typeof 上下文(item).本次选择[0] === 'string') {
+      阵地 = 上下文(item).本次选择[0] as 阵地;
+      上下文(item).本次选择 = undefined;
     }
     if (!阵地) {
       const 空 = 阵地顺序.filter((s2) => !g.players[p]!.阵地[s2]);
       if (!空.length) {
-                记录(g, '301.10：没有可用的阵地，' + o.def.全名 + ' 留在当前区域');
+                记录(g, '301.10：没有可用的阵地，', 牌名(o), ' 留在当前区域');
         置入墓地(g, o);
         return true;
       }
-      item.待选择 = { 类型: '选', 选什么: '阵地',
+      yield* 问面板G(g, item, { 类型: '选', 选什么: '阵地',
         标签: '301.11：为 ' + o.def.全名 + ' 选择一个进战场的阵地（' + g.players[p]!.name + ' 的空阵地）',
-        玩家: p, 数量: { 最小: 1, 最大: 1 }, 候选: 空.map((x) => ({ 键: x, 名称: x })) };
-      return false;            }
-                    const 已用 = new Set(item.复制已用 ?? []);
+        玩家: p, 数量: { 最小: 1, 最大: 1 }, 候选: 空.map((x) => ({ 键: x, 名称: x })) } as never);
+      阵地 = (上下文(item).本次选择 && typeof 上下文(item).本次选择[0] === 'string') ? 上下文(item).本次选择[0] as 阵地 : null;
+      上下文(item).本次选择 = undefined;
+      if (!阵地) { 记录(g, '301.10：没有可用的阵地，', 牌名(o), ' 留在当前区域'); 置入墓地(g, o); return true; }
+    }
+                    const 已用 = new Set(上下文(item).复制已用 ?? []);
     let 复制轮 = 0;
     for (; 复制轮 < 8; 复制轮++) {
-      if (item.复制已选) break;
+      if (上下文(item).复制已选) break;
       const 复制项们 = 找作为复制们(g, o).filter((x) => !已用.has(x.键));
       if (!复制项们.length) break;
-      let 复制项 = 复制项们.find((x) => x.键 === item.复制效应);
+      let 复制项 = 复制项们.find((x) => x.键 === 上下文(item).复制效应);
       if (!复制项 && 复制项们.length === 1) {
         复制项 = 复制项们[0]!;
-        item.复制效应 = 复制项.键;
+        上下文(item).复制效应 = 复制项.键;
       }
       if (!复制项) {
-        if (item.本次选择 !== undefined) {
-          const 挑 = item.本次选择[0];
-          item.本次选择 = undefined;
-          if (typeof 挑 === 'string' && 挑 !== '不复制') item.复制效应 = 挑;
-          else { item.复制已选 = true; item.复制效应 = undefined; break; }
-          复制项 = 复制项们.find((x) => x.键 === item.复制效应);
+        if (上下文(item).本次选择 !== undefined) {
+          const 挑 = 上下文(item).本次选择[0];
+          上下文(item).本次选择 = undefined;
+          if (typeof 挑 === 'string' && 挑 !== '不复制') 上下文(item).复制效应 = 挑;
+          else { 上下文(item).复制已选 = true; 上下文(item).复制效应 = undefined; break; }
+          复制项 = 复制项们.find((x) => x.键 === 上下文(item).复制效应);
         } else {
                               const 可拒绝 = 复制项们.every((x) => x.可选);
-          item.待选择 = { 类型: '选', 选什么: '选项',
+          yield* 问面板G(g, item, { 类型: '选', 选什么: '选项',
             标签: '616.1c：选择 ' + o.def.全名 + ' 的复制替代效应',
             玩家: p, 数量: { 最小: 1, 最大: 1 },
             候选: [
               ...复制项们.map((x) => ({ 键: x.键, 名称: x.说明 })),
               ...(可拒绝 ? [{ 键: '不复制', 名称: '不复制，按原牌进场' }] : []),
-            ] };
-          return false;
+            ] } as never);
+          continue;
         }
       }
       if (!复制项) break;
-      if (item.本次选择 !== undefined) {
-        const 选 = item.本次选择;
-        item.本次选择 = undefined;
+      if (上下文(item).本次选择 !== undefined) {
+        const 选 = 上下文(item).本次选择 as (Obj | number | string)[];
+        上下文(item).本次选择 = undefined;
         const 源 = 选.find((x): x is Obj => typeof x !== 'number' && typeof x === 'object' && 'iid' in x);
         if (源) {
           const 原名 = 有效特征(g, o).名称;
           const 源名 = 有效特征(g, 源).名称;
           应用复制(g, o, 源, true, 复制项.例外);
-          记录(g, 原名 + ' 作为 ' + 源名 + ' 的复制品进场');
+          记录(g, 原名, ' 作为 ', 源名, ' 的复制品进场');
         }
         已用.add(复制项.键);
-        item.复制已用 = [...已用];
-        item.复制效应 = undefined;
+        上下文(item).复制已用 = [...已用];
+        上下文(item).复制效应 = undefined;
         continue;
       }
       const 候 = 候选目标(g, p, { 目标名: '_', 数量: { 最小: 0, 最大: 1 }, 选择: 复制项.从 }, o, false)
         .map((c) => c.obj).filter((x): x is Obj => !!x);
       if (!候.length) {
                 已用.add(复制项.键);
-        item.复制已用 = [...已用];
-        item.复制效应 = undefined;
+        上下文(item).复制已用 = [...已用];
+        上下文(item).复制效应 = undefined;
         continue;
       }
-      item.待选择 = { 类型: '选', 选什么: '物件',
+      yield* 问面板G(g, item, { 类型: '选', 选什么: '物件',
         标签: '选择 ' + o.def.全名 + ' 作为复制品进场所复制的单位（不选则按原牌进场）',
         玩家: p, 数量: { 最小: 复制项.可选 ? 0 : 1, 最大: 1 },
-        候选: 候.map((c) => ({ 键: c.iid, 名称: c.def.全名 })) };
-      return false;
+        候选: 候.map((c) => ({ 键: c.iid, 名称: c.def.全名 })) } as never);
+      continue;
     }
     if (复制轮 >= 8) 记录(g, '708.5：复制进场链超过 8 层，停止继续替换（护栏）');
     if (阵地) 进战场(g, o, p, 阵地);
@@ -2981,13 +3112,13 @@ function* 结算令符G(g: GameState, item: StackItem): Generator<请求, boolea
     const 玩家目标 = item.目标.find((x) => typeof x === 'number') as number | undefined;
         const 挂 = 有词(g, o, '附属') ? (首 ? 首.iid : 玩家目标) : undefined;
         进战场(g, o, p, null, 挂 !== undefined ? { 附属在: 挂 } : undefined);
-    if (挂 !== undefined) 记录(g, '306.4b：' + o.def.全名 + ' 附属于 ' + (首 ? 首.def.全名 : '玩家' + 挂));
+    if (挂 !== undefined) 记录(g, '306.4b：', 牌名(o), ' 附属于 ', (首 ? 首.def.全名 : '玩家' + 挂));
       yield* 执行步骤G(g, item);
-    return !item.待选择;
+    return true;
   }
     写区域(g, o, '堆叠');
   yield* 执行步骤G(g, item);
-  return !item.待选择;      }
+  return true;      }
 
 
 function 第一个空阵地(g: GameState, p: number): 阵地 | null {
@@ -2997,102 +3128,36 @@ function 第一个空阵地(g: GameState, p: number): 阵地 | null {
 
 
 
+/** 条件/取值处的作用域：允许没有堆叠项，锚点由 o 指定。 */
+function 求值作用域为(g: GameState, 控制器: number, o: Obj | undefined, item: StackItem | undefined, 事件?: 触发事件): 求值作用域 {
+  return {
+    事件: 事件 ?? item?.事件,
+    项: item,
+    控制器,
+    来源: o ?? null,
+    解析受方: item ? (ref) => 解析受方(g, item, ref as never) : undefined,
+  };
+}
+
 function 取值核心(g: GameState, 控制器: number, v: Value, o?: Obj, 记忆源?: Obj, 宣告X?: number, 事件?: 触发事件, item?: StackItem): number {
-        if (typeof v === 'number') return v;
-  if (v === 'X') return 宣告X ?? 0;            if (!v || typeof v !== 'object') return 0;
-    if ('游戏状态' in v) {
-    const 读 = 读游戏状态(g, v.游戏状态, v.属性);
-    return 读 && typeof 读.值 === 'number' ? 读.值 : 0;
+  const scope = 求值作用域为(g, 控制器, o, item, 事件);
+  if (v && typeof v === 'object') {
+    const 旧 = v as { player?: '你'; stat?: string; 任一对手?: unknown };
+    if (旧.player === '你' && 旧.stat) {
+      const pl = g.players[控制器]!;
+      if (旧.stat === '体力') return pl.体力;
+      if (旧.stat === '体力上限') return pl.lifeMax;
+      return pl.hand.length;
+    }
+    if (typeof 旧.任一对手 === 'string') {
+      const 表 = g.players.filter((x) => x.index !== 控制器);
+      const 取 = (pl: (typeof g.players)[number]) => 旧.任一对手 === '体力' ? pl.体力
+        : 旧.任一对手 === '体力上限' ? pl.lifeMax : pl.hand.length;
+      return 表.length ? Math.max(...表.map(取)) : 0;
+    }
   }
-  if ('堆叠项' in v) {
-    const 读 = 读堆叠项(g, item, v.堆叠项, v.属性);
-    return 读 && typeof 读.值 === 'number' ? 读.值 : 0;
-  }
-  if ('自身' in v) {
-    const 源 = o ?? 记忆源;
-    if (!源) return 0;
-    const 路径 = Array.isArray(v.自身) ? v.自身 : [String(v.自身)];
-    const 读 = 读物件路径(g, 源, 路径);
-    return 读 && typeof 读.值 === 'number' ? 读.值 : 0;
-  }
-    if ('事件' in v) {
-    const 读 = 读事件字段(g, 事件, v.事件, v.属性);
-    return 读 && typeof 读.值 === 'number' ? 读.值 : 0;
-  }
-    if ('历史' in v) {
-    const 条 = v.历史;
-    const 元 = 条 as Record<string, unknown>;
-    const 事件们 = 历史事件们(g, 条, undefined, 控制器);
-    if ((元['操作'] ?? '数量') === '数量') return 事件们.length;
-    if (元['操作'] === '合计' || 元['取'] === '事件量') return 历史合计(事件们);
-    return 0;
-  }
-    if (typeof v !== 'number' && '乘以' in v) return 取值(g, 控制器, v.乘以, o, 记忆源, 宣告X, 事件) * v.系数;
-  if (typeof v !== 'number' && '加' in v) return 取值(g, 控制器, v.加, o, 记忆源, 宣告X, 事件) + v.值;
-  if (typeof v === 'number') return v;
-  if ('player' in v) {
-    const pl = g.players[控制器]!;
-    if (v.stat === '体力') return pl.体力;
-    if (v.stat === '体力上限') return pl.lifeMax;
-    return pl.hand.length;
-  }
-    if ('任一对手' in v) {
-    const 表 = g.players.filter((x) => x.index !== 控制器);
-    const 取 = (pl: (typeof g.players)[number]) => v.任一对手 === '体力' ? pl.体力
-      : v.任一对手 === '体力上限' ? pl.lifeMax : pl.hand.length;
-    return 表.length ? Math.max(...表.map(取)) : 0;
-  }
-    if ('自身' in v) {
-    if (!o) return 0;
-    if (v.自身 === '武力') return 武力(g, o);
-    if (v.自身 === '体力上限') return 体力上限(g, o);
-    return 当前伤害(g, o);                         }
-    if ('数' in v) {
-    const 候 = 候选目标(g, 控制器, { 目标名: '_', 数量: { 最小: 1, 最大: 1 }, 选择: v.数 }, o ?? null, true, undefined, 记忆宿主(item) ?? undefined, (事件 ?? item?.事件) as Record<string, unknown> | undefined);
-    const 操作 = v.操作 ?? '数量';
-    if (操作 === '数量' && !v.取) return 候.length;
-    const 值们: (string | number)[] = [];
-    const 取属性 = (c: typeof 候[number]): (string | number)[] => {
-      if (c.obj) {
-        const f = 计算特征(g, c.obj);
-        switch (v.取) {
-          case '势力': return f.势力 ?? [];
-          case '类别': return f.类别;
-          case '副类别': return f.副类别;
-          case '超类别': return f.超类别;
-          case '名称': return [f.名称];
-          case '全名': return [c.obj.def.全名];
-          case '称号': return c.obj.def.称号 ? [c.obj.def.称号] : [];
-          case '武力': return [f.武力];
-          case '体力上限': return [f.体力上限];
-          case '伤害': return [当前伤害(g, c.obj)];
-          case '关键词': return Object.keys(关键词解析表).filter((k) => 有词(g, c.obj!, k));
-          default: return [];
-        }
-      }
-      if (c.玩家 !== undefined && c.玩家 !== null) {
-        const pl = g.players[Number(c.玩家)]!;
-        switch (v.取) {
-          case '手牌数': return [pl.hand.length];
-          case '牌库数': return [pl.library.length];
-          case '墓地数': return [pl.graveyard.length];
-          case '体力': return [pl.体力];
-          case '体力上限': return [pl.lifeMax];
-          default: return [];
-        }
-      }
-      return [];
-    };
-    for (const c of 候) 值们.push(...取属性(c));
-    if (操作 === '数量') return 值们.length;
-    if (操作 === '不同值') return new Set(值们.filter((x) => x !== null && x !== undefined).map(String)).size;
-    const 数们 = 值们.filter((x): x is number => typeof x === 'number');
-    if (操作 === '合计') return 数们.reduce((a, b) => a + b, 0);
-    if (操作 === '最大') return 数们.length ? Math.max(...数们) : 0;
-    return 数们.length ? Math.min(...数们) : 0;
-  }
-    if ('记忆' in v) return Number(记忆源?.记忆[v.记忆] ?? 0);
-  return 0;
+  const 结果 = 求值(g, scope, v as never);
+  return typeof 结果 === 'number' ? 结果 : 0;
 }
 
 
@@ -3200,62 +3265,25 @@ function 是物件快照(v: unknown): v is LKI {
   return !!v && typeof v === 'object' && '名称' in v && '类别' in v && '拥有者' in v;
 }
 
-function 关键词名单(v: unknown): string[] {
-  if (!Array.isArray(v)) return [];
-  return v.map((x) => {
-    if (typeof x === 'string') return x;
-    if (x && typeof x === 'object' && typeof (x as { 名称?: unknown }).名称 === 'string') {
-      return (x as { 名称: string }).名称;
-    }
-    return '';
-  }).filter((x) => x.length > 0);
+
+
+function 结果类型(值: unknown, 属性?: string): 字段类型 {
+  if (属性 === '操控者' || 属性 === '拥有者' || 属性 === 'owner') return '玩家';
+  if (Array.isArray(值)) return '字符串集合';
+  if (typeof 值 === 'number') return '数值';
+  if (typeof 值 === 'boolean') return '布尔';
+  if (typeof 值 === 'string') return '字符串';
+  if (值 && typeof 值 === 'object') return '物件';
+  return '数值';
 }
 
-
 function 取物件属性(g: GameState, 物件: unknown, 属性: 筛选属性 | 'owner' | '拥有者'): { 类型: 字段类型; 值: unknown } | undefined {
-  if (!物件 || typeof 物件 !== 'object') return undefined;
-  const 快照 = 是物件快照(物件) ? 物件 : null;
-  const 活 = 快照 ? null : (物件 as Obj);
-  const 特 = 活 ? 有效特征(g, 活) : null;
-  const 牌 = 快照 ? 快照.def : 活!.def;
-  switch (属性) {
-    case '所附属': return { 类型: '物件', 值: g.战场.find((x) => x.iid === (活 ? 活.附属在 : undefined)) };
-    case '所佩带': return { 类型: '物件', 值: g.战场.find((x) => x.iid === (活 ? 活.佩带在 : undefined)) };
-    case '类别': return { 类型: '字符串集合', 值: 快照 ? 快照.类别 : 特!.类别 };
-    case '副类别': return { 类型: '字符串集合', 值: 快照 ? 快照.副类别 : 特!.副类别 };
-    case '超类别': return { 类型: '字符串集合', 值: 快照 ? 快照.超类别 : 特!.超类别 };
-    case '势力': return { 类型: '字符串集合', 值: (快照 ? 快照.势力 : 特!.势力) ?? [] };
-    case '名称': return { 类型: '字符串', 值: 快照 ? 快照.名称 : 特!.名称 };
-    case '全名': return { 类型: '字符串', 值: 牌.全名 };
-    case '称号': return { 类型: '字符串', 值: 牌.称号 ?? '' };
-    case '关键词': return { 类型: '字符串集合', 值: 关键词名单(快照 ? 快照.关键词 : 特!.关键词) };
-    case '打出费用': {
-      const 费 = 牌面费用值(牌.打出费用);
-      return { 类型: '数值', 值: 费 === 'X' ? 0 : 费 };
-    }
-    case '伤害': return { 类型: '数值', 值: 快照 ? 快照.damage : 活!.damage };
-    case '灵值': return { 类型: '数值', 值: 快照
-      ? (快照.标记['灵值']?.数量 ?? 0)
-      : (活!.区域 === '战场' ? 标记数量(活!, '灵值') : (活!.def.灵值 ?? 0)) };
-    case '武力': return { 类型: '数值', 值: 快照 ? (快照.武力 ?? 0) : 特!.武力 };
-    case '体力上限': return { 类型: '数值', 值: 快照 ? (快照.体力上限 ?? 0) : 特!.体力上限 };
-    case '区域': return { 类型: '字符串', 值: 快照 ? 快照.区域 : 活!.区域 };
-    case '面': return { 类型: '字符串', 值: 快照 ? 快照.面 : 活!.面 };
-    case '已横置': return { 类型: '布尔', 值: 快照 ? 快照.tapped : 活!.tapped };
-    case '相对阵地为空': {
-      const 阵 = 快照 ? 快照.阵地 : 活!.阵地;
-      const 区 = 快照 ? 快照.区域 : 活!.区域;
-      if (区 !== '战场' || !阵) return { 类型: '布尔', 值: true };
-      const 控 = 快照 ? 快照.操控者 : 有效控制器(g, 活!);
-      const 敌 = g.players[(控 + 1) % g.players.length]!;
-      const 对位 = 相对阵地(阵);
-      return { 类型: '布尔', 值: !对位 || !敌.阵地[对位] };
-    }
-    case '操控者': return { 类型: '玩家', 值: 快照 ? 快照.操控者 : 有效控制器(g, 活!) };
-    case 'owner':
-    case '拥有者': return { 类型: '玩家', 值: 快照 ? 快照.拥有者 : 活!.owner };
-    default: return undefined;
+  const 值 = 查名(g, 物件, 属性);
+  if (值 === undefined) {
+    if (属性 === '所附属' || 属性 === '所佩带') return { 类型: '物件', 值: undefined };
+    return undefined;
   }
+  return { 类型: 结果类型(值, 属性), 值 };
 }
 
 
@@ -3292,7 +3320,7 @@ function 条件操作数(
   if (typeof v === 'string') return { 类型: '字符串', 值: v };
   if (typeof v === 'boolean') return { 类型: '布尔', 值: v };
   if (Array.isArray(v)) return { 类型: '字符串集合', 值: v };
-  if (v && typeof v === 'object' && '游戏状态' in v) {
+  if (v && typeof v === 'object' && '游戏状态' in v && typeof v.游戏状态 === 'string') {
     return 读游戏状态(g, v.游戏状态, v.属性);
   }
   if (v && typeof v === 'object' && '相对' in v && !('属性' in v)) {
@@ -3308,8 +3336,8 @@ function 条件操作数(
   if (v && typeof v === 'object' && '堆叠项' in v) {
     return 读堆叠项(g, item, v.堆叠项, v.属性);
   }
-  if (v && typeof v === 'object' && '事件' in v) {
-    return 读事件字段(g, 事件 ?? item?.事件, v.事件, v.属性);
+  if (v && typeof v === 'object' && '事件' in v && typeof v.事件 === 'string') {
+    return 读事件字段(g, 事件 ?? item?.事件, v.事件, v.属性 as 筛选属性 | undefined);
   }
   if (v && typeof v === 'object' && '目标' in v) {
     const t = item ? 取目标项(item, (v as { 目标: string }).目标) : undefined;
@@ -3339,7 +3367,15 @@ function 条件操作数(
     if (t && typeof t === 'object') return { 类型: '玩家', 值: 有效控制器(g, t) };
     return undefined;
   }
-  return { 类型: '数值', 值: 取值核心(g, 控制器, v as Value, o, 记忆宿主(item) ?? undefined, item?.宣告X, 事件 ?? item?.事件) };
+  if (v && typeof v === 'object' && ('player' in v || typeof (v as { 任一对手?: unknown }).任一对手 === 'string')) {
+    return { 类型: '数值', 值: 取值核心(g, 控制器, v as Value, o, 记忆宿主(item) ?? undefined, item?.宣告X, 事件 ?? item?.事件) };
+  }
+  {
+    const scope = 求值作用域为(g, 控制器, o, item, 事件);
+    const 结果 = 求值(g, scope, v as never);
+    if (结果 === undefined) return undefined;
+    return { 类型: 结果类型(结果, (v as { 属性?: string }).属性), 值: 结果 };
+  }
 }
 
 function 取值(g: GameState, 控制器: number, v: Value, o?: Obj, 记忆源?: Obj, 宣告X?: number, 事件?: 触发事件, item?: StackItem): number {
@@ -3483,19 +3519,20 @@ function 判断(g: GameState, 控制器: number, c: Condition, o?: Obj, item?: S
     const 牌 = item?.判定牌;
     if (!牌) return false;
     const 判 = c.判定牌;
-        const 解一项 = (v: unknown): string => {
+    const 解一项 = (v: unknown): string | number => {
       if (v && typeof v === 'object' && '历史' in (v as Record<string, unknown>)) {
-        return String(取值(g, 控制器, v as Value, o, undefined, undefined, 当前事件));
+        const r = 取值(g, 控制器, v as Value, o, undefined, undefined, 当前事件);
+        return typeof r === 'number' ? r : String(r);
       }
       if (v && typeof v === 'object' && '目标费用' in (v as Record<string, unknown>)) {
         const 名 = String((v as { 目标费用: string }).目标费用);
         const t = 取目标项(item, 名);
         const o2 = t && typeof t === 'object' && !('堆叠项' in t) ? (t as Obj) : undefined;
-        if (!o2 || !o2.def) return '';
+        if (!o2 || !o2.def) return 0;
         const cv = 牌面费用值(o2.def.打出费用);
-        return String(cv === 'X' ? 0 : cv);
+        return cv === 'X' ? 0 : cv;
       }
-      return String(v);
+      return typeof v === 'number' ? v : String(v);
     };
     const 值列 = (判.值 === undefined ? [] : (Array.isArray(判.值) ? 判.值 : [判.值])).map(解一项);
     let 实际: (string | number)[] = [];
@@ -3508,6 +3545,10 @@ function 判断(g: GameState, 控制器: number, c: Condition, o?: Obj, item?: S
 }
 
 
+
+设置静态条件求值((g, 来源, 条件) =>
+  判断(g, 有效控制器(g, 来源), 条件 as Condition, 来源,
+    { 来源 } as unknown as StackItem, 来源));
 
 function 代换目标引用(g: GameState, item: StackItem, sel: Selector | undefined): Selector | undefined {
   if (!sel || !sel.筛选) return sel;
@@ -3652,7 +3693,7 @@ function 解析受方(g: GameState, item: StackItem, r: any): (Obj | number)[] {
     return 值们.filter((x): x is Obj | number => typeof x === 'number'
       || (!!x && typeof x === 'object' && 'uid' in (x as Record<string, unknown>)));
   }
-  if (r && typeof r === 'object' && '相对' in r) {
+  if (r && typeof r === 'object' && '相对' in r && !('selectRelation' in r) && !('属性' in r)) {
     const 源 = 解析受方(g, item, (r as { 相对: unknown }).相对)[0];
     if (!源 || typeof 源 !== 'object' || !源.阵地) return [];
     const 位 = 相对阵地(源.阵地);
@@ -3716,7 +3757,7 @@ function 解析受方(g: GameState, item: StackItem, r: any): (Obj | number)[] {
     return [];
   }
         if (r.选 !== undefined) {
-    const 列 = item.本次选择 ?? [];
+    const 列 = (上下文(item).本次选择 ?? []) as (Obj | number | string)[];
     if (r.选.域 === '阵地') return 列 as unknown as (Obj | number)[];
     return 列.filter((x): x is Obj | number => typeof x !== 'string');
   }
@@ -3884,7 +3925,7 @@ const 关键词替代处理表: Record<string, 关键词替代处理器> = {
     事件: ['进战场'],
     处理: (g, 事件数据, _名, _n, 来源) => {
       事件数据.进场位置 = '阵地外';
-      记录(g, (来源?.def.全名 ?? '牌') + ' 的弘援：改为在阵地外进场');
+      记录(g, (来源?.def.全名 ?? '牌'), ' 的弘援：改为在阵地外进场');
       return '继续';
     },
   },
@@ -3897,7 +3938,7 @@ const 关键词替代处理表: Record<string, 关键词替代处理器> = {
       delete 事件数据.受伤玩家;
       事件数据.事件 = '对单位造成伤害';
       事件数据.不能被防止 = true;
-      记录(g, '舍身（702.23b）：' + g.players[玩家]!.name + ' 的 ' + 来源.def.全名 + ' 替他承受伤害');
+      记录(g, '舍身（702.23b）：', 玩家名(g.players[玩家]), ' 的 ', 来源.def.全名, ' 替他承受伤害');
       return '继续';
     },
   },
@@ -4100,7 +4141,7 @@ function 执行伤害数量(g: GameState, 事件数据: 触发事件, 步: 伤�
     : 步.运算 === '减' ? 前 - 步.值
     : 步.运算 === '乘' ? 前 * 步.值 : 步.值;
   事件数据.伤害数量 = Math.max(0, 后);
-  记录(g, (说明 ?? '伤害替代') + '：伤害数量 ' + 前 + ' → ' + 事件数据.伤害数量);
+  记录(g, (说明 ?? '伤害替代'), '：伤害数量 ', 前, ' → ', 事件数据.伤害数量);
 }
 
 const 专属操作名 = new Set(['伤害数量']);
@@ -4114,6 +4155,7 @@ function* 执行替代应用G(
   控制器: number,
   事件数据: 触发事件,
   原事件: () => void,
+  后步表: { 假项: StackItem; 步: ResolveStep }[],
 ): Generator<请求, '放行' | '取消', Action | null> {
   const 假项: StackItem = {
     id: g.nextStackId++,
@@ -4127,27 +4169,33 @@ function* 执行替代应用G(
     steps: r.应用 ?? [],
     事件: 事件数据,
   };
-  let 原发生 = false;
+  // 616.1f：原事件不在这里执行。应用序列里的 原事件 只是“放行”标记，
+  // 所有适用替代效应按顺序改完事件之后，由管线统一执行一次原事件。
+  // 标记之后的应用步骤（原事件后横置/给进场单位加武力等）留到原事件发生后再做。
+  求值作用域栈.push({ 事件: 事件数据, 项: 假项, 控制器, 解析受方: (ref) => 解析受方(g, 假项 as never, ref as never) });
+  try {
+  let 允许原事件 = false;
+  const 是伤害事件 = 事件名 === '对单位造成伤害' || 事件名 === '对玩家造成伤害';
   for (const 步 of r.应用 ?? []) {
     if (步.操作 === '原事件') {
-      if (!原发生) {
-        原事件();
-        原发生 = true;
-      }
+      允许原事件 = true;
       continue;
     }
-    const 是伤害事件 = 事件名 === '对单位造成伤害' || 事件名 === '对玩家造成伤害';
     if (是伤害事件 && 步.操作 === '伤害数量') {
       执行伤害数量(g, 事件数据, 步, r.说明);
       continue;
     }
     if (专属操作名.has(步.操作)) {
-      记录(g, '“' + 步.操作 + '”不是 ' + 事件名 + ' 事件的操作，忽略');
+      记录(g, '“', 步.操作, '”不是 ', 事件名, ' 事件的操作，忽略');
       continue;
     }
-     yield* 执行一步G(g, 假项, 步);
+    if (允许原事件) 后步表.push({ 假项, 步 });
+    else yield* 执行一步G(g, 假项, 步);
   }
-  return 原发生 ? '放行' : '取消';
+  return 允许原事件 ? '放行' : '取消';
+  } finally {
+    求值作用域栈.pop();
+  }
 }
 
 
@@ -4186,7 +4234,8 @@ function* 处理事件替代G(
     });
   };
   const 已用 = new Set<string>();
-  let 放行 = false;
+  let 允许原事件 = false;
+  const 后步表: { 假项: StackItem; 步: ResolveStep }[] = [];
   const 阶段值 = (x: 事件替代候选): number => x.类型 === '防止' ? 0
     : (x.持有者 !== null && typeof 受方 === 'object' && x.持有者 === 受方) ? 1
     : x.类型 === '描述' && x.规格 ? 替代阶段(x.规格) : 5;
@@ -4218,7 +4267,7 @@ function* 处理事件替代G(
     const 选 = 排序(剩)[0]!;
     已用.add(选.键);
     if (候选.length > 1) {
-      记录(g, '616.1：' + 候选.map((x) => x.说明).join('、') + ' 都适用；先应用「' + 选.说明 + '」');
+      记录(g, '616.1：', 候选.map((x) => x.说明).join('、'), ' 都适用；先应用「', 选.说明, '」');
     }
     if (选.类型 === '防止') {
       const 前 = Number(事件数据.伤害数量 ?? 0);
@@ -4231,7 +4280,7 @@ function* 处理事件替代G(
           : Math.min(前, Math.max(0, 选.点数 ?? 0));
         事件数据.伤害数量 = 方式 === '下一次' ? 0 : Math.max(0, 前 - 实际);
       }
-      记录(g, 选.说明 + (不能防
+      记录(g, 选.说明, (不能防
         ? '：不能被防止，防止 0 点'
         : '：防止 ' + 实际 + ' 点（剩 ' + Number(事件数据.伤害数量 ?? 0) + '）'));
       if (实际 > 0) 选.消耗?.(实际);
@@ -4246,26 +4295,28 @@ function* 处理事件替代G(
       if (!处) return true;
       const 结果 = 处.处理(g, 事件数据, 选.名称!, 选.数值 ?? 0, 选.持有者, 选.控制器);
       if (结果 === '取消') return true;
-      放行 = true;
+      允许原事件 = true;
             const 当前事件名 = (事件数据.事件 as 事件名 | undefined) ?? 事件名;
       候选 = 排序(收集事件替代(g, 当前事件名, 事件数据, 受方, 额外源, 实际来源)
         .filter((x) => !已用.has(x.键)));
       continue;
     }
     if (选.规格!.略过) {
-      记录(g, 选.说明 + '：略过这个事件');
+      记录(g, 选.说明, '：略过这个事件');
       return true;
     }
-    const 结果 = yield* 执行替代应用G(g, (事件数据.事件 as 事件名 | undefined) ?? 事件名, 选.规格!, 选.持有者 ?? 源, 选.控制器, 事件数据, 原事件);
+    const 结果 = yield* 执行替代应用G(g, (事件数据.事件 as 事件名 | undefined) ?? 事件名, 选.规格!, 选.持有者 ?? 源, 选.控制器, 事件数据, 原事件, 后步表);
     if (结果 === '取消') {
-      记录(g, 选.说明 + '：事件被替代');
+      记录(g, 选.说明, '：事件被替代');
       return true;
     }
-    放行 = true;
+    允许原事件 = true;
     候选 = 排序(收集事件替代(g, (事件数据.事件 as 事件名 | undefined) ?? 事件名, 事件数据, 受方, 额外源, 实际来源)
       .filter((x) => !已用.has(x.键)));
   }
-  if (放行) 原事件();
+  // 616.1f：所有适用替代效应按顺序应用完后，原事件发生一次。
+  if (允许原事件) 原事件();
+  for (const x of 后步表) yield* 执行一步G(g, x.假项, x.步);
   return true;
 }
 
@@ -4293,41 +4344,8 @@ function 剩余伤害替代全(g: GameState, 条目: 伤害条目, 已: string[]
 }
 
 
-function 询问事件替代(g: GameState, item: StackItem, 事件名: 事件名, 事件数据: 触发事件, 受方: Obj | number, 源: Obj | null): boolean {
-  const 已 = item.事件替代序 ?? [];
-  if (item.本次选择 === undefined) {
-    const 剩 = 剩余替代候选(g, 事件名, 事件数据, 受方, 源, 已);
-    if (剩.length <= 1) return false;
-    const 选者 = typeof 受方 === 'number' ? 受方 : 有效控制器(g, 受方);
-    item.待选择 = { 类型: '选', 选什么: '选项', 玩家: 选者, 数量: { 最小: 1, 最大: 1 },
-      标签: '616.1：选择先应用的替代/防止效应', 候选: 剩.map((x) => ({ 键: x.键, 名称: x.说明 })) };
-    return true;
-  }
-  const 键 = item.本次选择[0];
-  item.本次选择 = undefined;
-  if (typeof 键 === 'string' && !已.includes(键)) item.事件替代序 = [...已, 键];
-  return false;
-}
 
 
-function 询问伤害替代(g: GameState, item: StackItem, 条目: 伤害条目): boolean {
-  const 已 = item.伤害替代序 ?? [];
-  const 剩 = 剩余伤害替代全(g, 条目, 已);
-  if (剩.length <= 1) return true;
-  if (item.本次选择 !== undefined) {
-    const 挑 = item.本次选择[0];
-    item.本次选择 = undefined;
-    if (typeof 挑 === 'string' && !已.includes(挑)) item.伤害替代序 = [...已, 挑];
-  }
-  const 剩2 = 剩余伤害替代全(g, 条目, item.伤害替代序 ?? []);
-  if (剩2.length <= 1) return true;
-  const 选者 = typeof 条目.目标 === 'number' ? 条目.目标 : 有效控制器(g, 条目.目标);
-  item.待选择 = { 类型: '选', 选什么: '选项',
-    标签: '616.1：选择先应用的伤害替代/防止效应（剩余 ' + 剩2.length + '）',
-    玩家: 选者, 数量: { 最小: 1, 最大: 1 },
-    候选: 剩2.map((x) => ({ 键: x.键, 名称: x.说明 })) };
-  return false;
-}
 
 
 function* 询问伤害替代G(g: GameState, 条目: 伤害条目): Generator<请求, string[], Action | null> {
@@ -4455,7 +4473,7 @@ function 伤害条目原(
       : 抵抗挡住伤害(g, r.目标, 源));
     if (被抵抗) {
       const 受名 = typeof r.目标 === 'number' ? g.players[r.目标]!.name : r.目标.def.全名;
-      记录(g, '抵抗（702.2c）：' + 受名 + ' 不会被 ' + (源 ? 源.def.全名 : '（无来源）') + ' 造成伤害');
+      记录(g, '抵抗（702.2c）：', 受名, ' 不会被 ', (源 ? 源.def.全名 : '（无来源）'), ' 造成伤害');
       return { ...r, 来源: 源, 数量: 0 };
     }
   }
@@ -4519,11 +4537,11 @@ export function* 伤害事件G(
     })
     .join('，');
   if (实际.every((r) => r.数量 <= 0)) {
-    记录(g, '伤害全部被防止或替代，该伤害事件不发生（120.9）：' + 描述);
+    记录(g, '伤害全部被防止或替代，该伤害事件不发生（120.9）：', 描述);
     yield* 检查状态动作G(g);
     return [];
   }
-  记录(g, '伤害事件：' + 描述);
+  记录(g, '伤害事件：', 描述);
   for (const r of 实际) {
     if (r.数量 <= 0) continue;
     const 源 = r.来源 ?? 来源;
@@ -4533,20 +4551,20 @@ export function* 伤害事件G(
       pl.体力 -= r.数量;
             if (源 && 带词(g, 源, '斩获')) {
         const 得主 = g.players[有效控制器(g, 源)]!;           得主.体力 = Math.min(得主.体力 + r.数量, 得主.lifeMax);
-        记录(g, '斩获：' + 得主.name + ' 回复 ' + r.数量 + ' 点体力（702.14b）');
+        记录(g, '斩获：', 得主.name, ' 回复 ', r.数量, ' 点体力（702.14b）');
       }
             const 天命 = 标记数量(pl, '天命');
       if (天命 > 0) {
         const 移 = Math.min(天命, r.数量);
         移去标记(g, pl, '天命', 移);
-        记录(g, pl.name + ' 移去 ' + 移 + ' 个天命标记（122.1d，剩 ' + 标记数量(pl, '天命') + '）');
+        记录(g, 玩家名(pl), ' 移去 ', 移, ' 个天命标记（122.1d，剩 ', 标记数量(pl, '天命'), '）');
       }
       continue;
     }
         if (是类别(g, r.目标, '化身')) {
       const 移 = Math.min(标记数量(r.目标, '灵值'), r.数量);
       if (移 > 0) 移去标记(g, r.目标, '灵值', 移);
-      记录(g, r.目标.def.全名 + ' 移去 ' + 移 + ' 个灵值标记（302.6）');
+      记录(g, r.目标.def.全名, ' 移去 ', 移, ' 个灵值标记（302.6）');
       continue;
     }
     写伤害(g, r.目标, 当前伤害(g, r.目标) + r.数量);
@@ -4571,7 +4589,8 @@ export function* 伤害事件G(
 
 export function* 走弃牌操作G(g: GameState, p: number, 牌们: Obj[], 标签?: string): Generator<请求, void, Action | null> {
   if (!牌们.length) return;
-  const 假 = { 操控者: p, 本次选择: [...牌们], 标签 } as unknown as StackItem;
+  const 假 = { 操控者: p, 标签 } as unknown as StackItem;
+  上下文(假).本次选择 = [...牌们];
    yield* 执行一步G(g, 假, { 操作: '弃牌', 玩家: p, 数量: 牌们.length, 标签 } as ResolveStep);
 }
 
@@ -4583,11 +4602,47 @@ function* 执行子步G(g: GameState, item: StackItem, 步骤: ResolveStep): Gen
   item.产物 = undefined;
 }
 
-export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveStep): Generator<请求, void, Action | null> {       const 若条 = (步骤 as { 若?: string | { 键: string; 为: boolean } }).若;
+/**
+ * 求值作用域栈：结算期间“当前堆叠项”就是脚本变量作用域。
+ * 每执行一步推入一层，步骤结束弹出；嵌套结算内层优先。
+ */
+const 求值作用域栈: 求值作用域[] = [];
+
+export function 当前求值作用域(): 求值作用域 | undefined {
+  return 求值作用域栈[求值作用域栈.length - 1];
+}
+
+/** 为指定堆叠项构造求值作用域（事件可显式传入，替代应用时用事件数据）。 */
+export function 构造作用域(g: GameState, item: StackItem, 事件?: import('./state.js').触发事件, 来源?: Obj | null): 求值作用域 {
+  return {
+    事件: 事件 ?? item.事件,
+    项: item,
+    控制器: item.操控者,
+    来源: 来源 ?? null,
+    解析受方: (ref) => 解析受方(g, item, ref as never),
+  };
+}
+export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveStep): Generator<请求, void, Action | null> {
+  const scope: 求值作用域 = {
+    事件: item.事件,
+    项: item,
+    控制器: item.操控者,
+    解析受方: (ref) => 解析受方(g, item, ref as never),
+  };
+  求值作用域栈.push(scope);
+  try {
+    yield* 执行一步体G(g, item, 步骤);
+  } finally {
+    求值作用域栈.pop();
+  }
+}
+
+
+function* 执行一步体G(g: GameState, item: StackItem, 步骤: ResolveStep): Generator<请求, void, Action | null> {       const 若条 = (步骤 as { 若?: string | { 键: string; 为: boolean } }).若;
   if (若条 !== undefined) {
     const 键 = typeof 若条 === 'string' ? 若条 : 若条.键;
     const 要 = typeof 若条 === 'string' ? true : 若条.为;
-    if ((item.可选结果?.[键] === true) !== 要) {
+    if ((上下文(item).可选结果?.[键] === true) !== 要) {
       item.上一步生效 = false;
       return;
     }
@@ -4605,11 +4660,11 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
           const pl = g.players[t]!;
           pl.体力 -= 失量;
           记事件(g, '失去体力', { 失去体力玩家: t, 失去体力数量: 失量 });
-          记录(g, pl.name + ' 失去 ' + 失量 + ' 点体力');
+          记录(g, 玩家名(pl), ' 失去 ', 失量, ' 点体力');
         } else {
           写伤害(g, t, 当前伤害(g, t) + 失量);
           记事件(g, '失去体力', { 失去体力单位: 拍LKI(g, t), 失去体力数量: 失量 });
-          记录(g, t.def.全名 + ' 失去 ' + 失量 + ' 点体力（已损失 ' + 当前伤害(g, t) + '）');
+          记录(g, 牌名(t), ' 失去 ', 失量, ' 点体力（已损失 ', 当前伤害(g, t), '）');
         }
         总 += 失量;
       }
@@ -4620,7 +4675,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       for (const t of 解析受方(g, item, 步骤.目标)) {
         if (typeof t === 'number' || !当前横置(g, t)) continue;
         写横置(g, t, false);
-        记录(g, t.def.全名 + ' 被重置');
+        记录(g, 牌名(t), ' 被重置');
         重了++;
       }
       item.上一步生效 = 重了 > 0;
@@ -4644,7 +4699,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
               else if (实际量 > 0) pl.体力 = Math.min(pl.lifeMax, pl.体力 + 实际量);
               const 实 = pl.体力 - 前;
               if (实 > 0) {
-                记录(g, pl.name + ' 回复 ' + 实 + ' 点体力');
+                记录(g, 玩家名(pl), ' 回复 ', 实, ' 点体力');
                 事件数据.回复数量 = 实;
                 记事件(g, '玩家回血', 事件数据);
                 排队回复体力触发(g, t2, 实, 事件数据);
@@ -4654,7 +4709,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
               const 减 = 量 === undefined ? 原伤害 : Math.min(原伤害, Math.max(0, 实际量));
               if (减 > 0) {
                 写伤害(g, t2, 原伤害 - 减);
-                记录(g, t2.def.全名 + ' 回复 ' + 减 + ' 点体力（已损失 ' + (原伤害 - 减) + '）');
+                记录(g, 牌名(t2), ' 回复 ', 减, ' 点体力（已损失 ', (原伤害 - 减), '）');
                 事件数据.回复单位 = t2;
                 事件数据.回复数量 = 减;
                 记事件(g, '单位回血', 事件数据);
@@ -4670,7 +4725,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       const 消灭们: Obj[] = [];
       for (const t of 解析受方(g, item, 步骤.目标)) {
         if (typeof t === 'number' || t.区域 !== '战场') continue;
-        记录(g, t.def.全名 + ' 被消灭');
+        记录(g, 牌名(t), ' 被消灭');
         yield* 置入墓地G(g, t);
         消灭们.push(t);
       }
@@ -4679,25 +4734,24 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       break;
     }
     case '选择牺牲': {
-                  const p = 解析玩家们(g, item, 步骤.玩家)[0];
+      const p = 解析玩家们(g, item, 步骤.玩家)[0];
       if (p === undefined) { 记录(g, '选择牺牲：找不到那个玩家'); break; }
       const 需 = typeof (步骤 as { 数量?: number }).数量 === 'number' ? (步骤 as { 数量: number }).数量 : 1;
-      if (item.本次选择) {
-        const 选 = item.本次选择.filter((t): t is Obj => !!t && typeof t !== 'number' && typeof t !== 'string');
-        item.本次选择 = undefined;
-        for (const t of 选.slice(0, 需)) 牺牲(g, t);
-        item.上一步生效 = 选.length >= 需;
-        break;
+      if (上下文(item).本次选择 === undefined) {
+        const 源 = item.来源 ?? item.card;
+        const 可牺 = g.战场.filter((x) => 有效控制器(g, x) === p
+          && (!步骤.除自身 || x !== 源)
+          && (!步骤.筛选 || 符合筛选(g, x, 步骤.筛选, 有效特征(g, x), undefined, undefined, undefined, 有效控制器(g, x), 事件角色(g, item.事件))));
+        if (可牺.length < 需) { 记录(g, 玩家名(g.players[p]), ' 没有足够的单位可牺牲（要 ', 需, '，只有 ', 可牺.length, '）'); item.上一步生效 = false; 可选失败(item); break; }
+        yield* 问面板G(g, item, { 类型: '选', 选什么: '物件', 标签: '选择要牺牲的' + (需 > 1 ? ' ' + 需 + ' 个' : '一个'), 玩家: p,
+          候选: 可牺.map((c) => ({ 键: c.iid, 名称: c.def.全名 })), 数量: { 最小: 需, 最大: 需 },
+          ...(上下文(item).可选当前 ? { 可取消: true } : {}) } as never);
       }
-      const 源 = item.来源 ?? item.card;
-    const 可牺 = g.战场.filter((x) => 有效控制器(g, x) === p
-      && (!步骤.除自身 || x !== 源)
-      && (!步骤.筛选 || 符合筛选(g, x, 步骤.筛选, 有效特征(g, x), undefined, undefined, undefined, 有效控制器(g, x), 事件角色(g, item.事件))));
-          if (可牺.length < 需) { 记录(g, g.players[p]!.name + ' 没有足够的单位可牺牲（要 ' + 需 + '，只有 ' + 可牺.length + '）'); item.上一步生效 = false; 可选失败(item); break; }
-            item.待选择 = { 类型: '选', 选什么: '物件', 标签: '选择要牺牲的' + (需 > 1 ? ' ' + 需 + ' 个' : '一个'), 玩家: p,
-        候选: 可牺.map((c) => ({ 键: c.iid, 名称: c.def.全名 })), 数量: { 最小: 需, 最大: 需 },
-        ...(item.可选当前 ? { 可取消: true } : {}) };
-      return;
+      const 选 = ((上下文(item).本次选择 ?? []) as (Obj | number | string)[]).filter((t): t is Obj => !!t && typeof t !== 'number' && typeof t !== 'string');
+      上下文(item).本次选择 = undefined;
+      for (const t of 选.slice(0, 需)) 牺牲(g, t);
+      item.上一步生效 = 选.length >= 需;
+      break;
     }
     case '牺牲': {
             const 限 = typeof (步骤 as { 数量?: number }).数量 === 'number' ? (步骤 as { 数量: number }).数量 : Infinity;
@@ -4718,25 +4772,17 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
           yield* 移到区域G(g, t, '墓地');
           记事件(g, '弃牌', { 弃牌玩家: 号, 弃掉的牌: t.lastKnown ?? 拍LKI(g, t) });
           排队弃牌触发(g, 号, t);
-          记录(g, pl.name + ' 弃掉 ' + t.def.全名 + ((步骤 as { 标签?: string }).标签 ?? ''));
+          记录(g, 玩家名(pl), ' 弃掉 ', 牌名(t), ((步骤 as { 标签?: string }).标签 ?? ''));
         }
         item.产物 = 牌们;
         item.上一步生效 = 牌们.length > 0;
         可选完成(item, item.上一步生效);
-        if (!牌们.length) 记录(g, pl.name + ' 没有可弃的牌');
-        break;
-      }
-      if (item.本次选择) {
-        const 弃们 = item.本次选择.filter((t) => t && typeof t !== 'number' && typeof t !== 'string') as unknown as Obj[];
-        for (const t of 弃们) { yield* 移到区域G(g, t, '墓地'); 记事件(g, '弃牌', { 弃牌玩家: 号, 弃掉的牌: t.lastKnown ?? 拍LKI(g, t) }); 排队弃牌触发(g, 号, t); 记录(g, pl.name + ' 弃掉 ' + t.def.全名 + ((步骤 as { 标签?: string }).标签 ?? '')); }
-        item.产物 = 弃们;
-        item.上一步生效 = 弃们.length > 0;
-        item.本次选择 = undefined;
+        if (!牌们.length) 记录(g, 玩家名(pl), ' 没有可弃的牌');
         break;
       }
       const 要弃 = Math.min(步骤.数量, pl.hand.length);
-      if (要弃 === 0) { 记录(g, pl.name + ' 没有手牌可弃'); item.上一步生效 = false; 可选失败(item); break; }
-            if ((步骤 as { 随机?: boolean }).随机) {
+      if (要弃 === 0) { 记录(g, 玩家名(pl), ' 没有手牌可弃'); item.上一步生效 = false; 可选失败(item); break; }
+      if ((步骤 as { 随机?: boolean }).随机) {
         for (let k = 0; k < 要弃; k++) {
           const i2 = Math.floor(g.随机源() * pl.hand.length);
           const c = pl.hand[i2];
@@ -4745,31 +4791,35 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
           记事件(g, '弃牌', { 弃牌玩家: 号, 弃掉的牌: c.lastKnown ?? 拍LKI(g, c) });
           排队弃牌触发(g, 号, c);
           item.产物 = [c];
-          记录(g, pl.name + ' 随机弃掉 ' + c.def.全名);
+          记录(g, 玩家名(pl), ' 随机弃掉 ', 牌名(c));
         }
         item.上一步生效 = !!item.产物;
         可选完成(item, item.上一步生效);
         break;
       }
-            const 选者 = (步骤 as { 选者?: '你' | number | RecipientRef }).选者 !== undefined
+      const 选者 = (步骤 as { 选者?: '你' | number | RecipientRef }).选者 !== undefined
         ? (解析玩家们(g, item, (步骤 as { 选者: '你' | number | RecipientRef }).选者)[0] ?? 号)
         : 号;
-      item.待选择 = { 类型: '选', 选什么: '物件', 标签: '选 ' + 要弃 + ' 张手牌弃掉', 玩家: 选者,
+      const 面板 = { 类型: '选' as const, 选什么: '物件' as const, 标签: '选 ' + 要弃 + ' 张手牌弃掉', 玩家: 选者,
         候选: pl.hand.map((c) => ({ 键: c.iid, 名称: c.def.全名 })), 数量: { 最小: 要弃, 最大: 要弃 },
-        ...(item.可选当前 ? { 可取消: true } : {}) };
-      return;
+        ...(上下文(item).可选当前 ? { 可取消: true } : {}) };
+      if (上下文(item).本次选择 === undefined) yield* 问面板G(g, item, 面板 as never);
+      const 弃们 = ((上下文(item).本次选择 ?? []) as (Obj | number | string)[]).filter((t) => t && typeof t !== 'number' && typeof t !== 'string') as unknown as Obj[];
+      for (const t of 弃们) { yield* 移到区域G(g, t, '墓地'); 记事件(g, '弃牌', { 弃牌玩家: 号, 弃掉的牌: t.lastKnown ?? 拍LKI(g, t) }); 排队弃牌触发(g, 号, t); 记录(g, 玩家名(pl), ' 弃掉 ', 牌名(t)); }
+      item.产物 = 弃们;
+      item.上一步生效 = 弃们.length > 0;
+      上下文(item).本次选择 = undefined;
+      break;
     }
     case '允许打出': {
             for (const t of 解析受方(g, item, 步骤.目标)) {
         if (typeof t === 'number') continue;
         (g.本回合可打出 ??= []).push({ iid: t.iid, 回合: g.turn });
-        记录(g, t.def.全名 + ' 本回合中可以被打出（来自 045 诸葛亮的授权）');
+        记录(g, 牌名(t), ' 本回合中可以被打出（来自 045 诸葛亮的授权）');
       }
       break;
     }
     case '判定': {
-      
-            if (item.本次选择 !== undefined) { item.本次选择 = undefined; item.上一步生效 = true; break; }
       const 谁 = 步骤.玩家 !== undefined ? (解析玩家们(g, item, 步骤.玩家)[0] ?? item.操控者) : item.操控者;
       收尾判定(g, item);
       const 库 = g.players[谁]!.library;
@@ -4777,32 +4827,33 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         item.判定牌 = null as unknown as Obj;
         item.判定主 = 谁;
         g.判定中 = null;
-        记录(g, g.players[谁]!.name + ' 判定：牌库是空的（判定牌信息未定义，701.25b）');
+        记录(g, 玩家名(g.players[谁]), ' 判定：牌库是空的（判定牌信息未定义，701.25b）');
         break;
       }
       const 牌 = 库[库.length - 1]!;
       item.判定牌 = 牌;
       item.判定主 = 谁;
       g.判定中 = { iid: 牌.iid };
-      记录(g, g.players[谁]!.name + ' 判定：' + 牌.def.全名 + '（判定牌，公开）');
-            item.待选择 = { 类型: '选', 选什么: '物件', 玩家: item.操控者,
+      记录(g, 玩家名(g.players[谁]), ' 判定：', 牌.def.全名);
+      yield* 问面板G(g, item, { 类型: '选', 选什么: '物件', 玩家: item.操控者,
         标签: '判定：' + 牌.def.全名 + '（双方确认后继续）',
         数量: { 最小: 0, 最大: 0 },
         候选: [{ 键: 牌.iid, 名称: 牌.def.全名, 区: '牌库' }],
-        等双方确认: true };
-      return;
+        等双方确认: true } as never);
+      上下文(item).本次选择 = undefined;
+      break;
     }
     case '展示': {
-                                                const 挑中 = 步骤.选 ? (item.本次选择 ?? []).filter((x): x is Obj => typeof x !== 'number') : [];
-      if (挑中.length) item.本次选择 = undefined;
-      else if (item.本次选择 !== undefined) { item.本次选择 = undefined; break; }
+                                                const 挑中 = 步骤.选 ? ((上下文(item).本次选择 ?? []) as (Obj | number | string)[]).filter((x): x is Obj => typeof x !== 'number') : [];
+      if (挑中.length) 上下文(item).本次选择 = undefined;
+      else if (上下文(item).本次选择 !== undefined) { 上下文(item).本次选择 = undefined; break; }
       const 牌们: Obj[] = [];
       if (挑中.length) {
         牌们.push(...挑中);
-        记录(g, '展示：' + 牌们.map((c) => c.def.全名).join('、'));
+        记录(g, '展示：', 牌们.map((c) => 牌名(c)).join('、'));
       } else if (步骤.从) {
                         牌们.push(...解析受方(g, item, 步骤.从).filter((x): x is Obj => typeof x !== 'number'));
-        if (牌们.length) 记录(g, '展示：' + 牌们.map((c) => c.def.全名).join('、'));
+        if (牌们.length) 记录(g, '展示：', 牌们.map((c) => 牌名(c)).join('、'));
       } else {
         for (const p of 解析玩家们(g, item, 步骤.玩家)) {
           const pl = g.players[p]!;
@@ -4813,7 +4864,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
           const 顶 = n <= 0 ? [] : pl.library.slice(-(已数 + n), 已数 > 0 ? -已数 : undefined).reverse();             牌们.push(...顶);
           if (记到键) 存记忆(g, item, 记到键, [...(Array.isArray(已见) ? 已见 as Obj[] : []), ...顶]);
           const 见 = 顶.map((c) => c.def.全名);
-          记录(g, pl.name + ' 展示牌库顶 ' + n + ' 张：' + (见.join('、') || '（牌库空）'));
+          记录(g, 玩家名(pl), ' 展示牌库顶 ', n, ' 张：', (见.join('、') || '（牌库空）'));
         }
       }
       if (!牌们.length) { item.上一步生效 = false; break; }         if (牌们.length) {
@@ -4842,7 +4893,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
                 可放弃: 要 === 0 || 区域.some((z) => z === '牌库' || z === '牌库顶' || z === '手牌'),           候选: 命中.map((c) => ({ iid: c.iid, 名称: c.def.全名 })),
                         查看: 全部.map((c) => ({ iid: c.iid, 名称: c.def.全名 })),
         玩家: pl.index,
-        ...(item.可选当前 ? { 可取消: true } : {}),
+        ...(上下文(item).可选当前 ? { 可取消: true } : {}),
       };      return;                           }
     case '进战场': {
             const 对象们: Obj[] = [];
@@ -4859,34 +4910,52 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
                   const 可进 = 唯一.filter((c) => c.区域 !== '战场');
       if (!可进.length) { 记录(g, '进战场：这些牌已经在战场上，跳过'); break; }
       const 控 = (c: Obj): number => (步骤.操控者 === '你' ? item.操控者 : 当前拥有者(g, c));
-      const 单位们 = 可进.filter((c) => 是类别(g, c, '单位'));
+      const 暗置进场 = 步骤.面 === '暗置';
+      // 709.2a：暗置进场的牌是暗置领土，不是单位，不选阵地；
+      // 301.11/301.12：只有单位进场才选阵地，且由该单位进场后的操控者来选。
+      const 单位们 = 暗置进场 ? [] : 可进.filter((c) => 是类别(g, c, '单位'));
       let 位们: (阵地 | null)[] = [];
       if (步骤.阵地) {
         位们 = 步骤.阵地.map((x) => (x && typeof x === 'object' && '死亡角色' in x) ? (item.事件?.死亡角色?.阵地 ?? null) : x);
       } else if (单位们.length) {
-        const 可入 = Math.min(单位们.length, 阵地顺序.length);
-        if (item.进场位们) {
-          位们 = item.进场位们 as 阵地[];
-        } else if (item.本次选择 === undefined) {
-          item.待选择 = { 类型: '选', 选什么: '阵地', 玩家: item.操控者,
-      标签: '301.11：为 ' + 可入 + ' 个单位各选一个战场的阵地',
-            数量: { 最小: 可入, 最大: 可入 },
-            候选: 阵地顺序.map((x) => ({ 键: x, 名称: x })),
-          };
-          return;
-        } else {
-        const 答 = (item.本次选择 ?? []).filter((x): x is 阵地 => typeof x === 'string' && (阵地顺序 as readonly string[]).includes(x));
-        item.本次选择 = undefined;
-        位们 = [...new Set(答)];
-        item.进场位们 = 位们 as string[];
+        type 进场分组 = { 控者: number; 单位们: Obj[]; 位: 阵地[] };
+        if (!上下文(item).进场分组) {
+          const 按控 = new Map<number, Obj[]>();
+          for (const c of 单位们) { const k = 控(c); if (!按控.has(k)) 按控.set(k, []); 按控.get(k)!.push(c); }
+          上下文(item).进场分组 = [...按控].map(([控者, 单位们2]) => ({ 控者, 单位们: 单位们2, 位: [] }));
+          上下文(item).进场组序 = 0;
         }
+        const 分组 = 上下文(item).进场分组 as 进场分组[];
+        let 序 = 上下文(item).进场组序 ?? 0;
+        while (序 < 分组.length) {
+          const 组 = 分组[序]!;
+          if (上下文(item).本次选择 === undefined) {
+            const 可入 = Math.min(组.单位们.length, 阵地顺序.length);
+            item.待选择 = { 类型: '选', 选什么: '阵地', 玩家: 组.控者,
+              标签: '301.11：为 ' + 可入 + ' 个单位各选一个战场的阵地',
+              数量: { 最小: 可入, 最大: 可入 },
+              候选: 阵地顺序.map((x) => ({ 键: x, 名称: x })),
+            };
+            return;
+          }
+          const 答 = ((上下文(item).本次选择 ?? []) as (Obj | number | string)[]).filter((x): x is 阵地 => typeof x === 'string' && (阵地顺序 as readonly string[]).includes(x));
+          上下文(item).本次选择 = undefined;
+          组.位 = [...new Set(答)];
+          序++;
+          上下文(item).进场组序 = 序;
+        }
+        const 余位 = new Map<number, 阵地[]>(分组.map((x) => [x.控者, x.位.slice()]));
+        位们 = 单位们.map((c) => 余位.get(控(c))?.shift() ?? null);
+        上下文(item).进场分组 = undefined;
+        上下文(item).进场组序 = undefined;
+        上下文(item).进场位们 = 位们 as string[];
       }
       const 项: { 对象: Obj; 操控者: number; 阵地: 阵地 | null; 替代?: 进场替代 }[] = [];
       let 位序 = 0;
       for (const c of 可进) {
-        if (是类别(g, c, '单位')) {
+        if (!暗置进场 && 是类别(g, c, '单位')) {
           const 位 = 位们[位序++];
-          if (!位) { 记录(g, '301.12：没有更多阵地可选，' + c.def.全名 + ' 留在原区域'); continue; }
+          if (!位) { 记录(g, '301.12：没有更多阵地可选，', 牌名(c), ' 留在原区域'); continue; }
           项.push({ 对象: c, 操控者: 控(c), 阵地: 位, 替代: { 横置: 步骤.横置, 面: 步骤.面 } });
         } else {
           项.push({ 对象: c, 操控者: 控(c), 阵地: null, 替代: { 横置: 步骤.横置, 面: 步骤.面 } });
@@ -4894,15 +4963,15 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       }
       if (!项.length) { 记录(g, '进战场：没有牌能进战场'); break; }
       const 询问进场: 替代询问 = (候选) => {
-        if (!item.本次选择?.length) {
+        if (!上下文(item).本次选择?.length) {
           item.待选择 = { 类型: '选', 选什么: '选项', 玩家: item.操控者,
             标签: '616.1：选择先应用的进场替代效应', 数量: { 最小: 1, 最大: 1 },
             候选: 候选.map((c) => ({ 键: c.键, 名称: c.说明 })) };
           return null;
         }
-        const 键 = item.本次选择[0];
-        item.本次选择 = undefined;
-        if (typeof 键 === 'string') { item.事件替代序 = [...(item.事件替代序 ?? []), 键]; return 键; }
+        const 键 = 上下文(item).本次选择[0];
+        上下文(item).本次选择 = undefined;
+        if (typeof 键 === 'string') { 上下文(item).事件替代序 = [...(上下文(item).事件替代序 ?? []), 键]; return 键; }
         return null;
       };
       try {
@@ -4911,8 +4980,8 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         if (e instanceof 需替代选择) return;
         throw e;
       }
-      item.事件替代序 = undefined;
-      记录(g, '进战场（同时）：' + 项.map((x) => x.对象.def.全名 + (x.阵地 ? '（' + x.阵地 + '）' : '')).join('、'));
+      上下文(item).事件替代序 = undefined;
+      记录(g, '进战场（同时）：', 项.map((x) => x.对象.def.全名 + (x.阵地 ? '（' + x.阵地 + '）' : '')).join('、'));
       item.上一步生效 = true;
       break;
     }
@@ -4925,7 +4994,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       }
       const 列 = item.暂存 ?? [];
       if (列.length === 0) { 记录(g, '放置暂存：暂存位是空的'); break; }
-                        if (步骤.顺序 === '玩家' && item.本次选择 === undefined) {
+                        if (步骤.顺序 === '玩家' && 上下文(item).本次选择 === undefined) {
         item.暂存 = 列;                                           item.待选择 = { 类型: '选', 选什么: '物件', 玩家: item.操控者,
           标签: '以任意顺序放（先点的在上面/更靠底 ✓）：' + 列.map((c) => c.def.全名).join('、'),
           数量: { 最小: 列.length, 最大: 列.length },
@@ -4933,41 +5002,41 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
                                                   查看: 列.map((c) => ({ 键: c.iid, 名称: c.def.全名 })) };
         return;
       }
-      const 排 = (步骤.顺序 === '玩家' && Array.isArray(item.本次选择))
-        ? 列.slice().sort((a, b) => item.本次选择!.indexOf(a.iid) - item.本次选择!.indexOf(b.iid))
+      const 排 = (步骤.顺序 === '玩家' && Array.isArray(上下文(item).本次选择))
+        ? 列.slice().sort((a, b) => 上下文(item).本次选择!.indexOf(a.iid) - 上下文(item).本次选择!.indexOf(b.iid))
         : 列;
-      if (步骤.顺序 === '玩家') item.本次选择 = undefined;         item.暂存 = undefined;
+      if (步骤.顺序 === '玩家') 上下文(item).本次选择 = undefined;         item.暂存 = undefined;
                   for (let idx = 0; idx < 排.length; idx++) {
         const c = 排[idx]!;
         const 主人 = g.players[当前拥有者(g, c)]!;
-        if (步骤.去处 === '牌库顶') { yield* 移到区域G(g, c, '牌库'); 记录(g, c.def.全名 + ' 被置于 ' + 主人.name + ' 的牌库顶'); }
+        if (步骤.去处 === '牌库顶') { yield* 移到区域G(g, c, '牌库'); 记录(g, 牌名(c), ' 被置于 ', 主人.name, ' 的牌库顶'); }
                         else if (步骤.去处 === '牌库底') {
           yield* 移到区域G(g, c, '牌库');
           const 库 = 主人.library; const i3 = 库.indexOf(c);
           if (i3 >= 0) { 库.splice(i3, 1); 库.unshift(c); }
-          记录(g, c.def.全名 + ' 被置于 ' + 主人.name + ' 的牌库底');
+          记录(g, 牌名(c), ' 被置于 ', 主人.name, ' 的牌库底');
         }
-        else if (步骤.去处 === '手牌') { yield* 移到区域G(g, c, '手牌'); 记录(g, c.def.全名 + ' 被置于 ' + 主人.name + ' 的手上'); }
-        else if (步骤.去处 === '墓地') { yield* 置入墓地G(g, c); 记录(g, c.def.全名 + ' 被置于墓地'); }
+        else if (步骤.去处 === '手牌') { yield* 移到区域G(g, c, '手牌'); 记录(g, 牌名(c), ' 被置于 ', 主人.name, ' 的手上'); }
+        else if (步骤.去处 === '墓地') { yield* 置入墓地G(g, c); 记录(g, 牌名(c), ' 被置于墓地'); }
                                         else if (是类别(g, c, '单位')) {
           const 控 = 步骤.操控者 === '你' ? item.操控者 : 当前拥有者(g, c);
-          let 阵地 = (item.本次选择 && typeof item.本次选择[0] === 'string') ? item.本次选择[0] as 阵地 : null;
-          if (阵地) item.本次选择 = undefined;
+          let 阵地 = (上下文(item).本次选择 && typeof 上下文(item).本次选择[0] === 'string') ? 上下文(item).本次选择[0] as 阵地 : null;
+          if (阵地) 上下文(item).本次选择 = undefined;
           if (!阵地) {
             const 空 = 阵地顺序.filter((s2) => !g.players[控]!.阵地[s2]);
-            if (!空.length) { 记录(g, '301.10：没有可用的阵地，' + c.def.全名 + ' 留在当前区域'); continue; }
+            if (!空.length) { 记录(g, '301.10：没有可用的阵地，', 牌名(c), ' 留在当前区域'); continue; }
                                                             item.暂存 = 排.slice(idx + 1);
             item.待选择 = { 类型: '选', 选什么: '阵地',
               标签: '301.11：为 ' + c.def.全名 + ' 选择一个进战场的阵地（' + g.players[控]!.name + ' 的空阵地）',
               玩家: 控, 数量: { 最小: 1, 最大: 1 }, 候选: 空.map((x) => ({ 键: x, 名称: x })) };
             return;                                      }
           进战场(g, c, 控, 阵地, { 横置: 步骤.横置 });
-          记录(g, c.def.全名 + ' 被放进战场' + (控 !== 当前拥有者(g, c) ? '（在 ' + g.players[控]!.name + ' 的操控下）' : '') + '（' + 阵地 + '）');
+          记录(g, 牌名(c), ' 被放进战场', ...(控 !== 当前拥有者(g, c) ? ['（在 ', 玩家名(g.players[控]), ' 的操控下）'] : []), '（', 阵地, '）');
                             }
         else {
           const 控 = 步骤.操控者 === '你' ? item.操控者 : 当前拥有者(g, c);
           进战场(g, c, 控, null, { 横置: 步骤.横置 });
-          记录(g, c.def.全名 + ' 被放进战场' + (控 !== 当前拥有者(g, c) ? '（在 ' + g.players[控]!.name + ' 的操控下）' : ''));
+          记录(g, 牌名(c), ' 被放进战场', ...(控 !== 当前拥有者(g, c) ? ['（在 ', 玩家名(g.players[控]), ' 的操控下）'] : []));
         }
       }
       item.暂存 = undefined;              break;
@@ -4975,7 +5044,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
     case '费用减免': {
             for (const p2 of 解析玩家们(g, item, 步骤.玩家)) {
         g.临时费用修正 = [...(g.临时费用修正 ?? []), { 玩家: p2, 筛选: 步骤.筛选, 减: 步骤.减 }];
-        记录(g, g.players[p2]!.name + ' 本回合打出的下一张牌减 ' + 步骤.减 + ' 点（034）');
+        记录(g, 玩家名(g.players[p2]), ' 本回合打出的下一张牌减 ', 步骤.减, ' 点（034）');
       }
       break;
     }
@@ -4984,9 +5053,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       if (typeof p !== 'number') { 记录(g, '限制玩家：目标不是玩家，什么也不发生'); break; }
             const 到期 = 步骤.时长 === '直到回合结束' ? g.turn : g.turn + 9999;
       g.players[p]!.限制.push({ 禁止: 步骤.禁止, 筛选: 步骤.筛选, 到期 });
-      记录(g, g.players[p]!.name + ' 被限制：不能' + 步骤.禁止
-        + (步骤.筛选 ? '（限定：' + JSON.stringify(步骤.筛选) + '）' : '')
-        + '（613.10，到第 ' + 到期 + ' 回合结束）');
+      记录(g, 玩家名(g.players[p]), ' 被限制：不能', 步骤.禁止, (步骤.筛选 ? '（限定：' + JSON.stringify(步骤.筛选) + '）' : ''), '（613.10，到第 ', 到期, ' 回合结束）');
       break;
     }
     case '豁免限制': {
@@ -4996,14 +5063,14 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       const 到期 = 步骤.时长 === '直到回合结束' ? g.turn : g.turn + 9999;
       const 表 = (g.players[p]!.豁免 ??= []);
       表.push({ 禁止: 步骤.禁止, ...(源 ? { 来源: 源.iid } : {}), 到期 });
-      记录(g, g.players[p]!.name + ' 无视' + (源 ? 源.def.全名 + ' 的' : '') + '「不能' + 步骤.禁止 + '」到第 ' + 到期 + ' 回合结束');
+      记录(g, 玩家名(g.players[p]), ' 无视', (源 ? 源.def.全名 + ' 的' : ''), '「不能', 步骤.禁止, '」到第 ', 到期, ' 回合结束');
       break;
     }
     case '洗牌': {
       for (const p of 解析玩家们(g, item, 步骤.玩家)) {
         const pl = g.players[p]!;
         pl.library = 洗牌(pl.library, g.随机源);
-        记录(g, pl.name + ' 洗牌');
+        记录(g, 玩家名(pl), ' 洗牌');
       }
       break;
     }
@@ -5014,7 +5081,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         const pl = g.players[p]!;
         const n = Math.min(磨数, pl.library.length);
         for (let i = 0; i < n; i++) { const c = pl.library[pl.library.length - 1]!; yield* 移到区域G(g, c, '墓地'); }
-        记录(g, pl.name + ' 将牌库顶 ' + n + ' 张置入墓地');
+        记录(g, 玩家名(pl), ' 将牌库顶 ', n, ' 张置入墓地');
       }
       break;
     }
@@ -5031,12 +5098,12 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         if (是类别(g, t, '单位')) {
           if (!槽 || g.players[item.操控者]!.阵地[槽]) {
             槽 = 阵地顺序.find((s2) => !g.players[item.操控者]!.阵地[s2]) ?? null;
-            if (!槽) { 记录(g, '征召复制：没有空阵地，' + 源.def.全名 + ' 的复制品不能进场'); continue; }
+            if (!槽) { 记录(g, '征召复制：没有空阵地，', 源.def.全名, ' 的复制品不能进场'); continue; }
           }
         } else 槽 = null;
         项.push({ 对象: t, 操控者: item.操控者, 阵地: 槽 });
       }
-      for (const t of 批量进战场(g, 项)) 记录(g, '征召复制：' + t.def.全名 + ' 的复制指示物进场');
+      for (const t of 批量进战场(g, 项)) 记录(g, '征召复制：', 牌名(t), ' 的复制指示物进场');
       break;
     }
     case '复制堆叠': {
@@ -5050,19 +5117,19 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
           目标: [...源项.目标], 目标槽: 源项.目标槽 ? { ...源项.目标槽 } : {},
                     目标实例: 源项.目标实例 ? new Map(源项.目标实例) : undefined,
           目标已派发: 源项.目标已派发 ? new Set(源项.目标已派发) : undefined,
-          步骤游标: 0, 已开始: false, 本次选择: undefined, 待选择: undefined,
+          待选择: undefined,
                     记忆: 源项.记忆 ? { ...源项.记忆 } : undefined,
-          暂存: undefined, 重复轮: undefined, 判定牌: undefined, 判定主: undefined,
-          观星已问顶: undefined, 观星已问底: undefined, 上一步生效: undefined,
-          可选结果: undefined, 可选当前: undefined, 改目标: undefined,
-          复制已选: undefined, 复制效应: undefined, 复制已用: undefined };
+          暂存: undefined, 判定牌: undefined, 判定主: undefined,
+          上一步生效: undefined,
+          
+          };
         if (步骤.新目标 && 源项.目标规格?.length) {
           新.目标 = []; 新.目标槽 = {}; 新.步骤目标槽 = undefined;
           新.目标实例 = undefined; 新.目标已派发 = undefined;
           新.待定目标 = [...源项.目标规格];
         }
         堆叠加(g, 新);
-        记录(g, '708.10：复制堆叠上的能力「' + 源项.标签 + '」');
+        记录(g, '708.10：复制堆叠上的能力「', 源项.标签, '」');
         break;
       }
       const 源牌 = 源项.card;
@@ -5073,12 +5140,12 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         目标: [...源项.目标], 目标槽: 源项.目标槽 ? { ...源项.目标槽 } : {},
         目标实例: 源项.目标实例 ? new Map(源项.目标实例) : undefined,
         目标已派发: 源项.目标已派发 ? new Set(源项.目标已派发) : undefined,
-        步骤游标: 0, 已开始: false, 本次选择: undefined, 待选择: undefined, 复制令符: true,
+        待选择: undefined, 复制令符: true,
         记忆: 源项.记忆 ? { ...源项.记忆 } : undefined,
-        暂存: undefined, 重复轮: undefined, 判定牌: undefined, 判定主: undefined,
-        观星已问顶: undefined, 观星已问底: undefined, 上一步生效: undefined,
-        可选结果: undefined, 可选当前: undefined, 改目标: undefined,
-                复制已选: undefined, 复制效应: undefined, 复制已用: undefined };
+        暂存: undefined, 判定牌: undefined, 判定主: undefined,
+        上一步生效: undefined,
+        
+                };
       if (步骤.新目标) {
         const 规格 = 源项.目标规格 ?? 目标槽们(源项.card?.def.能力) ?? 源项.待定目标 ?? [];
         if (规格.length) {
@@ -5088,7 +5155,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         }
       }
       堆叠加(g, 新);
-      记录(g, '708.10：复制令符「' + 源项.标签 + '」');
+      记录(g, '708.10：复制令符「', 源项.标签, '」');
       break;
     }
     case '复制': {
@@ -5105,20 +5172,20 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
           if (是类别(g, t, '单位')) {
             if (!槽 || g.players[item.操控者]!.阵地[槽]) {
               槽 = 阵地顺序.find((s2) => !g.players[item.操控者]!.阵地[s2]) ?? null;
-              if (!槽) { 记录(g, '复制：没有空阵地，' + 源.def.全名 + ' 的复制品不能进场'); continue; }
+              if (!槽) { 记录(g, '复制：没有空阵地，', 源.def.全名, ' 的复制品不能进场'); continue; }
             }
           } else 槽 = null;
           项.push({ 对象: t, 操控者: item.操控者, 阵地: 槽 });
         }
         const 出 = 批量进战场(g, 项);
-        for (const t of 出) 记录(g, '复制：' + t.def.全名 + ' 的复制指示物进场');
+        for (const t of 出) 记录(g, '复制：', 牌名(t), ' 的复制指示物进场');
       } else {
         const 目标 = 步骤.目标 ? 解析受方(g, item, 步骤.目标).find((x): x is Obj => typeof x !== 'number' && !!x) : 源;
         if (!目标) { 记录(g, '复制：找不到要成为复制品的目标'); break; }
         const 原名 = 有效特征(g, 目标).名称;
         const 源名 = 有效特征(g, 源).名称;
         应用复制(g, 目标, 源, true, 步骤.例外);
-        记录(g, '复制：' + 原名 + ' 成为 ' + 源名 + ' 的复制品');
+        记录(g, '复制：', 原名, ' 成为 ', 源名, ' 的复制品');
       }
       break;
     }
@@ -5146,9 +5213,9 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
             };
             return;                               }
         } else {
-                    const 答案 = (item.本次选择 ?? []).filter((x): x is 阵地 => typeof x === 'string' && 空.includes(x as 阵地));
-          item.本次选择 = undefined;
-          if (!答案.length) 记录(g, '征召：没有指示物进场（个数 ' + 个数 + '）');
+                    const 答案 = ((上下文(item).本次选择 ?? []) as (Obj | number | string)[]).filter((x): x is 阵地 => typeof x === 'string' && 空.includes(x as 阵地));
+          上下文(item).本次选择 = undefined;
+          if (!答案.length) 记录(g, '征召：没有指示物进场（个数 ', 个数, '）');
           else 征召(g, item.操控者, 步骤.指示物, 答案.length, 答案, 步骤.关键词);
           标记.征召已问 = undefined;
           break;
@@ -5160,14 +5227,14 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
     case '放玩家标记': {
       const pl = g.players[item.操控者]!;
       加标记(g, pl, 步骤.标记, 步骤.数量);
-      记录(g, pl.name + ' 得到 ' + 步骤.数量 + ' 个「' + 步骤.标记 + '」标记（共 ' + 标记数量(pl, 步骤.标记) + '）');
+      记录(g, 玩家名(pl), ' 得到 ', 步骤.数量, ' 个「', 步骤.标记, '」标记（共 ', 标记数量(pl, 步骤.标记), '）');
       break;
     }
     case '略过': {                                        for (const t of 解析受方(g, item, 步骤.目标)) {
         const p = typeof t === 'number' ? t : 有效控制器(g, t);
         const pl = g.players[p]!;
         pl.跳过[步骤.什么] = (pl.跳过[步骤.什么] ?? 0) + 1;
-        记录(g, pl.name + ' 将略过下一次' + 步骤.什么 + '（共 ' + pl.跳过[步骤.什么] + ' 次）');
+        记录(g, 玩家名(pl), ' 将略过下一次', 步骤.什么, '（共 ', pl.跳过[步骤.什么], ' 次）');
       }
       break;
     }
@@ -5175,7 +5242,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       for (const t of 解析受方(g, item, 步骤.目标)) {
         if (typeof t === 'number') continue;
         加标记(g, t, 步骤.标记, 步骤.数量);
-        记录(g, t.def.全名 + ' 得到 ' + 步骤.数量 + ' 个「' + 步骤.标记 + '」标记');
+        记录(g, 牌名(t), ' 得到 ', 步骤.数量, ' 个「', 步骤.标记, '」标记');
       }
       break;
     }
@@ -5184,7 +5251,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         if (typeof t === 'number') continue;
         if (!t.标记[步骤.标记]) continue;
         移去标记(g, t, 步骤.标记, 步骤.数量);
-        记录(g, t.def.全名 + ' 移去 ' + 步骤.数量 + ' 个「' + 步骤.标记 + '」标记');
+        记录(g, 牌名(t), ' 移去 ', 步骤.数量, ' 个「', 步骤.标记, '」标记');
       }
       break;
     }
@@ -5215,27 +5282,33 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         for (const t of 受) {
           if (!t || t.区域 !== '战场') continue;
           if (有效控制器(g, t) === item.操控者) continue;                                                     const 空 = 阵地顺序.filter((x) => !g.players[item.操控者]!.阵地[x]);
-          const 原始 = item.本次选择 && item.本次选择.length ? item.本次选择[0] : undefined;
+          const 原始 = 上下文(item).本次选择 && 上下文(item).本次选择.length ? 上下文(item).本次选择[0] : undefined;
           const 答: 阵地 | null = typeof 原始 === 'string' && (阵地顺序 as readonly string[]).includes(原始)
             ? (原始 as 阵地) : null;
           if (答 === null) {
-            if (空.length === 0) { 获得操控权时移动(g, t, item.操控者); continue; }                           (item as unknown as { 曾占阵地?: boolean }).曾占阵地 = (item as unknown as { 曾占阵地?: boolean }).曾占阵地 === true || !!t.阵地;
-            清出阵地(g, t);                                item.本次选择 = undefined;                                             item.待选择 = { 类型: '选', 选什么: '阵地',
+            if (空.length === 0) { 获得操控权时移动(g, t, item.操控者); continue; }                           上下文(item).曾占阵地 = 上下文(item).曾占阵地 === true || !!t.阵地;
+            清出阵地(g, t);                                上下文(item).本次选择 = undefined;                                             item.待选择 = { 类型: '选', 选什么: '阵地',
               标签: '选择 ' + t.def.全名 + ' 移到哪个空阵地',
             玩家: item.操控者, 数量: { 最小: 1, 最大: 1 },
               候选: 空.map((x) => ({ 键: x as string, 名称: x as string })) };
             return;                                      }
-          item.本次选择 = undefined;                     if (!g.players[item.操控者]!.阵地[答]) {
+          上下文(item).本次选择 = undefined;                     if (!g.players[item.操控者]!.阵地[答]) {
             清出阵地(g, t);
             写阵地(g, t, 答); g.players[item.操控者]!.阵地[答] = t;
             迎击检查(g, t, 答, item.操控者);
-            if ((item as unknown as { 曾占阵地?: boolean }).曾占阵地) {
-              派发移动(g, t);                 (item as unknown as { 曾占阵地?: boolean }).曾占阵地 = false;
+            if (上下文(item).曾占阵地) {
+              派发移动(g, t);                 上下文(item).曾占阵地 = false;
             }
-            记录(g, '301.8：' + t.def.全名 + ' 移到 ' + g.players[item.操控者]!.name + ' 的 ' + 答);
+            记录(g, '301.8：', 牌名(t), ' 移到 ', 玩家名(g.players[item.操控者]), ' 的 ', 答);
           } else {
             获得操控权时移动(g, t, item.操控者);             }
         }
+      }
+      let 层求后: Record<string, unknown> | undefined;
+      if (步骤.层) {
+        const r = 定层值(g, item, 步骤.层 as unknown as Record<string, unknown>);
+        if (!r) break;
+        层求后 = r;
       }
             const 找在场 = (uid: number | undefined): Obj | null =>
         uid === undefined ? null : (g.战场.find((x) => x.iid === uid) ?? null);
@@ -5249,7 +5322,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
         id: g.nextStackId++, 时间印记: g.nextStamp++, 来源: item.来源 ?? item.card ?? null,
         控制器: item.操控者, 时长, 范围, 受锁定, 指定, 条件, ...(到期玩家 !== undefined ? { 到期玩家 } : {}),
                 载荷: {
-          ...(步骤.层 ? { 层: 定层值(g, item, 步骤.层 as unknown as Record<string, unknown>) as never } : {}),
+          ...(层求后 ? { 层: 层求后 as never } : {}),
           ...(步骤.替代 ? { 替代: 步骤.替代 } : {}),
           ...(步骤.防止 ? { 防止: 步骤.防止 } : {}),
           ...(步骤.规则 ? { 规则: 步骤.规则 } : {}),
@@ -5258,7 +5331,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
       const 替代说明 = 步骤.替代
         ? (Array.isArray(步骤.替代) ? 步骤.替代.find((x) => x.说明)?.说明 : 步骤.替代.说明)
         : undefined;
-      记录(g, '持续效应（' + 时长 + '）：' + (替代说明 ?? item.card?.def.全名 ?? item.标签));
+      记录(g, '持续效应（', 时长, '）：', (替代说明 ?? 牌名(item.card) ?? item.标签));
       break;
     }
     case '伤害': {
@@ -5325,7 +5398,7 @@ export function* 执行一步G(g: GameState, item: StackItem, 步骤: ResolveSte
             const n = typeof 步骤.数量 === 'number' ? 步骤.数量 : 取值(g, item.操控者, 步骤.数量, item.来源 ?? undefined, 记忆宿主(item) ?? undefined, item.宣告X, item.事件);
             for (const p of 解析玩家们(g, item, 步骤.玩家)) {
         yield* 抓牌G(g, p, n);
-        item.事件替代序 = undefined;
+        上下文(item).事件替代序 = undefined;
       }
       break;
     }
@@ -5355,21 +5428,24 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       if (!可支付数字费用(g, 谁, 费, 支付对象)) {
         item.上一步生效 = false;
         可选失败(item);
-        记录(g, g.players[谁]!.name + ' 付不起 ' + 费 + ' 点，这一步跳过');
+        记录(g, 玩家名(g.players[谁]), ' 付不起 ', 费, ' 点，这一步跳过');
         break;
       }
-      const 已 = 取实例列表(item.本次选择);
-      if (!已.length) { item.待选择 = 付数字费待选择(g, 谁, 费, 支付对象); return; }
-      item.本次选择 = undefined;
+      let 已 = 取实例列表(上下文(item).本次选择);
+      if (!已.length) {
+        yield* 问面板G(g, item, 付数字费待选择(g, 谁, 费, 支付对象));
+        已 = 取实例列表(上下文(item).本次选择);
+      }
+      上下文(item).本次选择 = undefined;
       if (!支付数字费用(g, 谁, 费, 已, 支付对象)) {
         item.上一步生效 = false;
         可选失败(item);
-        记录(g, g.players[谁]!.name + ' 支付的领土不足 ' + 费 + ' 点，跳过');
+        记录(g, 玩家名(g.players[谁]), ' 支付的领土不足 ', 费, ' 点，跳过');
         break;
       }
       item.上一步生效 = true;
       可选完成(item, true);
-      记录(g, g.players[谁]!.name + ' 支付了 ' + 费 + ' 点');
+      记录(g, 玩家名(g.players[谁]), ' 支付了 ', 费, ' 点');
       break;
     }
     case '取消': {
@@ -5381,11 +5457,11 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       if (idx >= 0) {
         const 目标项 = g.stack[idx]!;
         if (目标项.card && 有自身限制(g, 目标项.card!, '被取消')) {
-          记录(g, '取消失败：' + 目标项.card.def.全名 + ' 不能被取消');
+          记录(g, '取消失败：', 牌名(目标项.card), ' 不能被取消');
           continue;
         }
         const rm = 堆叠取第(g, idx);
-        记录(g, '取消 ' + (rm!.card ? rm!.card.def.全名 : rm!.标签));
+        记录(g, '取消 ', (rm!.card ? 牌名(rm!.card) : rm!.标签));
         if (rm!.card && rm!.复制令符) {
                     从当前区域摘除(g, rm!.card, '暂存');
           写区域(g, rm!.card, '暂存');
@@ -5401,8 +5477,8 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
         ? g.stack.find((x) => x.id === 栈id)
         : g.stack.find((x) => x.card === 取实体(t));
       if (!目标栈) { 记录(g, '改目标：目标不在堆叠'); break; }
-      if (item.改目标?.栈id !== 目标栈.id) item.改目标 = { 栈id: 目标栈.id, 索引: 0 };
-      if (!目标栈.目标?.length || !目标栈.目标规格?.length) { item.改目标 = undefined; break; }
+      if (上下文(item).改目标?.栈id !== 目标栈.id) 上下文(item).改目标 = { 栈id: 目标栈.id, 索引: 0 };
+      if (!目标栈.目标?.length || !目标栈.目标规格?.length) { 上下文(item).改目标 = undefined; break; }
       const 规格 = 目标栈.目标规格;
       const 取规格 = (i: number) => 规格[Math.min(i, 规格.length - 1)]!;
       const 候选键2 = (c: 候选) => c.obj ? c.obj.iid : c.堆叠项 !== undefined ? '堆叠' + c.堆叠项 : '玩家' + c.玩家!;
@@ -5412,25 +5488,25 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       const 当前候选 = (x: 目标): 候选 => typeof x === 'number' ? { obj: null, 玩家: x }
         : '堆叠项' in x ? { obj: null, 玩家: null, 堆叠项: x.堆叠项 }
         : { obj: x, 玩家: null };
-            if (item.本次选择 !== undefined) {
-        const 答 = item.本次选择[0];
+            if (上下文(item).本次选择 !== undefined) {
+        const 答 = 上下文(item).本次选择[0];
         if (答 !== undefined) {
           const 新: 目标 | undefined = typeof 答 === 'string'
             ? 答.startsWith('玩家') ? Number(答.slice(2))
               : 答.startsWith('堆叠') ? { 堆叠项: Number(答.slice(2)) } : undefined
             : 答 as 目标;
           if (新 !== undefined) {
-            const i = item.改目标.索引;
+            const i = 上下文(item).改目标.索引;
             const sp = 取规格(i);
             目标栈.目标[i] = 新;
             (目标栈.目标槽 ??= {})[目标键(目标栈, sp.目标名)] = 新;
           }
         }
-        item.本次选择 = undefined;
-        item.改目标.索引++;
+        上下文(item).本次选择 = undefined;
+        上下文(item).改目标.索引++;
       }
-      while (item.改目标.索引 < 目标栈.目标.length) {
-        const i = item.改目标.索引;
+      while (上下文(item).改目标.索引 < 目标栈.目标.length) {
+        const i = 上下文(item).改目标.索引;
         const 当前 = 目标栈.目标[i]!;
         const sp = 取规格(i);
         let 锚: Obj | null = 目标栈.来源 ?? 目标栈.card ?? null;
@@ -5439,14 +5515,14 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
         const 其他键 = new Set(目标栈.目标.filter((_, j) => j !== i).map((x) => 候选键2(当前候选(x))));
         let 列 = 候.filter((c) => !其他键.has(候选键2(c)));
                         if (!列.some((c) => 候选键2(c) === 当前键)) 列.push(当前候选(当前));
-        if (列.length === 0) { item.改目标.索引++; continue; }
+        if (列.length === 0) { 上下文(item).改目标.索引++; continue; }
         item.待选择 = { 类型: '选', 选什么: '物件', 玩家: item.操控者,
           标签: '改目标：' + 候选名(当前候选(当前)) + '（' + (i + 1) + '/' + 目标栈.目标.length + '）',
           数量: { 最小: 1, 最大: 1 },
           候选: 列.map((c) => ({ 键: 候选键2(c), 名称: 候选名(c) })) };
         return;
       }
-      item.改目标 = undefined;
+      上下文(item).改目标 = undefined;
       item.上一步生效 = true;
       break;
     }
@@ -5457,7 +5533,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
         if (typeof t === 'number') continue;
         放逐(g, t);
         (g.放逐直到 ??= []).push({ 来源iid: 源.iid, 卡iid: t.iid });
-        记录(g, t.def.全名 + ' 被放逐，直到 ' + 源.def.全名 + ' 离场');
+        记录(g, 牌名(t), ' 被放逐，直到 ', 源.def.全名, ' 离场');
       }
       break;
     }
@@ -5493,12 +5569,12 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
         const 挂问 = (u: Obj): boolean => {
           const 主 = 半场主(u);
     const 空 = 阵地候选(g, u, '筛选' in 目规 ? 目规.筛选 : undefined);
-          if (!空.length) { 记录(g, '移动（阵地）：' + g.players[主]!.name + ' 没有空阵地'); 可选失败(item); return false; }
+          if (!空.length) { 记录(g, '移动（阵地）：', 玩家名(g.players[主]), ' 没有空阵地'); 可选失败(item); return false; }
           item.待选择 = { 类型: '选', 选什么: '阵地',
             标签: '选择 ' + u.def.全名 + ' 移到哪个空阵地（' + g.players[主]!.name + ' 的空阵地）',
             玩家: 谁挑, 阵地玩家: 主, 数量: 名额,
             候选: 空.map((x) => ({ 键: x, 名称: x })),
-            ...(item.可选当前 ? { 可取消: true } : {}) };
+            ...(上下文(item).可选当前 ? { 可取消: true } : {}) };
           return true;
         };
         let 目的: 阵地 | null = null;
@@ -5506,38 +5582,38 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
         if ('记忆' in 目规) {
                     const 值 = 读记忆(item, 目规.记忆);
           目的 = typeof 值 === 'string' ? (值 as 阵地) : null;
-          if (目的 === null) { 记录(g, '移动（阵地）：记忆 ' + 目规.记忆 + ' 里没有阵地'); break; }
+          if (目的 === null) { 记录(g, '移动（阵地）：记忆 ', 目规.记忆, ' 里没有阵地'); break; }
           const 空 = 阵地顺序.filter((s2) => !g.players[目的地主]!.阵地[s2]);
-          if (!空.includes(目的)) { 记录(g, '移动（阵地）：' + 目的 + ' 不是空阵地'); break; }
+          if (!空.includes(目的)) { 记录(g, '移动（阵地）：', 目的, ' 不是空阵地'); break; }
         } else {
-                              if (item.本次选择 === undefined) { if (!挂问(走)) break; return; }
-          const 答 = item.本次选择[0];
-          item.本次选择 = undefined;
+                              if (上下文(item).本次选择 === undefined) { if (!挂问(走)) break; return; }
+          const 答 = 上下文(item).本次选择[0];
+          上下文(item).本次选择 = undefined;
           if (答 === undefined && 名额.最小 === 0) { 记录(g, '移动（阵地）：没有选择阵地，不移动'); break; }
           目的 = typeof 答 === 'string' ? (答 as 阵地) : null;
           const 空 = 阵地顺序.filter((s2) => !g.players[目的地主]!.阵地[s2]);
           if (目的 === null || !空.includes(目的)) { 记录(g, '移动（阵地）：选的目的地不合法'); break; }
         }
         if (目的 === null) { 记录(g, '移动（阵地）：目的地为空'); break; }
-                if (走.阵地 === 目的 && 阵地所有者(g, 走) === 目的地主) 记录(g, 走.def.全名 + ' 已经在 ' + 目的);
+                if (走.阵地 === 目的 && 阵地所有者(g, 走) === 目的地主) 记录(g, 走.def.全名, ' 已经在 ', 目的);
         else {
           const 旧阵 = 走.阵地;
           if (旧阵 !== null) g.players[阵地所有者(g, 走)!]!.阵地[旧阵] = null;
           const 新主 = g.players[目的地主]!;
                     const 原 = 新主.阵地[目的];
           if (原) {
-            记录(g, '取消此能力：' + 目的 + ' 上有 ' + 原.def.全名 + '（701.16a / 066 释疑）');
-            item.步骤游标 = item.steps.length;
+            记录(g, '取消此能力：', 目的, ' 上有 ', 原.def.全名, '（701.16a / 066 释疑）');
+            上下文(item).步骤游标 = item.steps.length;
             return;
           }
           写阵地(g, 走, 目的); 新主.阵地[目的] = 走;
-          记录(g, 走.def.全名 + ' 移动到 ' + 目的);
+          记录(g, 走.def.全名, ' 移动到 ', 目的);
           派发移动(g, 走);                    
           迎击检查(g, 走, 目的, 目的地主);
         }
         进度键.移到进度 = 进度 + 1;
         if (进度 + 1 < 走们.length) {
-                    item.本次选择 = undefined;
+                    上下文(item).本次选择 = undefined;
           if (!挂问(走们[进度 + 1]!)) break;
           return;
         }
@@ -5552,7 +5628,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
                                     .filter((x) => 步骤.玩家 === undefined || 当前拥有者(g, x) === 谁的)
         : null;
                               if (!['手牌', '牌库', '牌库顶', '牌库底', '墓地', '放逐区'].includes(步骤.去处)) {
-        记录(g, '⚠ 移动：未知的目的地「' + 步骤.去处 + '」—— 按「手牌」处理，请检查卡数据');
+        记录(g, '⚠ 移动：未知的目的地「', 步骤.去处, '」—— 按「手牌」处理，请检查卡数据');
       }
       const 洗入 = 步骤.去处 === '牌库';
     const 到底 = 步骤.去处 === '牌库底';
@@ -5567,13 +5643,13 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
           const i2 = lib.indexOf(t);
           if (i2 >= 0) { lib.splice(i2, 1); lib.unshift(t); }
         }
-        记录(g, t.def.全名 + (目的区 === '手牌' ? ' 被移回其拥有者手上' : 到底 ? ' 被置于其拥有者的牌库底' : 目的区 === '牌库' ? ' 被置于其拥有者的牌库顶' : 目的区 === '墓地' ? ' 被置于其拥有者的墓地' : ' 被放逐'));
+        记录(g, 牌名(t), (目的区 === '手牌' ? ' 被移回其拥有者手上' : 到底 ? ' 被置于其拥有者的牌库底' : 目的区 === '牌库' ? ' 被置于其拥有者的牌库顶' : 目的区 === '墓地' ? ' 被置于其拥有者的墓地' : ' 被放逐'));
                 if (曾战场) 记事件(g, '离开战场', { 离场角色: t.lastKnown ?? 拍LKI(g, t) });
                 if (洗入) 已洗入.add(当前拥有者(g, t));
       };
       if (批量) { for (const x of 批量) 搬(x); item.产物 = 批量; for (const p2 of 已洗入) 洗牌(g.players[p2]!.library, g.随机源); break; }
                         const 受方们: Obj[] = !步骤.to
-        ? (步骤.选 ? (item.本次选择 ?? []).map((x) => 当前牌(g, x)).filter((x): x is Obj => !!x) : [])
+        ? (步骤.选 ? ((上下文(item).本次选择 ?? []) as (Obj | number | string)[]).map((x) => 当前牌(g, x)).filter((x): x is Obj => !!x) : [])
         : 解析受方(g, item, 步骤.to).map((x) => 当前牌(g, x)).filter((x): x is Obj => !!x);
       if (!受方们.length) { 记录(g, '移动：找不到目标'); break; }
                         if ((步骤.去处 === '牌库顶' || 步骤.去处 === '牌库底')
@@ -5588,7 +5664,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
           const 库 = g.players[主]!.library;
           for (const t of 列) { const i2 = 库.indexOf(t); if (i2 >= 0) 库.splice(i2, 1); }
           if (步骤.去处 === '牌库底') 库.unshift(...列);                           else 库.push(...[...列].reverse());                                    }
-        记录(g, 受方们.map((t) => t.def.全名).join('、') + ' 被置于其拥有者的牌库' + (步骤.去处 === '牌库底' ? '底' : '顶'));
+        记录(g, 受方们.map((t) => 牌名(t)).join('、'), ' 被置于其拥有者的牌库', (步骤.去处 === '牌库底' ? '底' : '顶'));
         item.产物 = 受方们;
         break;
       }
@@ -5707,7 +5783,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       for (const t2 of 解析受方(g, item, 步骤.to)) {
         if (typeof t2 === 'number' || 当前横置(g, t2)) continue;
         写横置(g, t2, true);
-        记录(g, t2.def.全名 + ' 被横置');
+        记录(g, 牌名(t2), ' 被横置');
         记事件(g, '成为横置', { 横置角色: 拍LKI(g, t2) });
         排队单位事件触发(g, '成为横置', t2);
         横了++;
@@ -5727,13 +5803,13 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
         if (!条.筛选 || 符合筛选(g, pl2.library[i]!, 条.筛选, 有效特征(g, pl2.library[i]!))) 数++;
         if (数 >= 条.张数) break;
       }
-      记录(g, '翻牌库顶（直到 ' + 条.张数 + ' 张' + (条.筛选 ? '符合筛选的' : '') + '）：共 ' + n2 + ' 张');
+      记录(g, '翻牌库顶（直到 ', 条.张数, ' 张', (条.筛选 ? '符合筛选的' : ''), '）：共 ', n2, ' 张');
     } else {
       n2 = Math.min(步骤.数量, 全库);
     }
       const 翻 = pl2.library.slice(-n2).reverse();                for (const c of 翻) {
                 const r = 步骤.分流.find((x) => !x.筛选 || 符合筛选(g, c, x.筛选, 有效特征(g, c))) ?? 步骤.分流[步骤.分流.length - 1]!;
-                        if (r.去处 === '暂存') { 移到区域(g, c, '暂存'); (item.暂存 ??= []).push(c); 记录(g, c.def.全名 + ' → 暂存（等下一步放）'); continue; }
+                        if (r.去处 === '暂存') { 移到区域(g, c, '暂存'); (item.暂存 ??= []).push(c); 记录(g, 牌名(c), ' → 暂存（等下一步放）'); continue; }
         const 区: Zone = r.去处 === '墓地' ? '墓地'
           : r.去处 === '放逐区' ? '放逐区'
           : r.去处 === '战场' ? '战场'
@@ -5743,7 +5819,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
                 if (r.去处 === '牌库底') { const 库 = pl2.library; const i3 = 库.indexOf(c); if (i3 >= 0) { 库.splice(i3, 1); 库.unshift(c); } }
         if (r.去处 === '战场' && r.横置) 写横置(g, c, true);
         排队单位事件触发(g, '成为横置', c);
-        记录(g, c.def.全名 + ' → ' + r.去处);
+        记录(g, 牌名(c), ' → ', r.去处);
       }
     } break;
     case '决斗': {
@@ -5754,7 +5830,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
           const b = 解析受方(g, 子, 步骤.乙).find((x): x is Obj => typeof x !== 'number');
           if (!b || a === b) continue;
           if (a.区域 !== '战场' || b.区域 !== '战场' || !是类别(g, a, '单位') || !是类别(g, b, '单位')) continue;
-          记录(g, a.def.全名 + ' 与 ' + b.def.全名 + ' 决斗（701.10）');
+          记录(g, 牌名(a), ' 与 ', 牌名(b), ' 决斗（701.10）');
           伤害事件(g, null, [{ 目标: a, 数量: 武力(g, b) }, { 目标: b, 数量: 武力(g, a) }]);
         }
         break;
@@ -5765,11 +5841,11 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       if (!可斗(甲) || !可斗(乙)) { 记录(g, '决斗（701.10b）：有一方已不在战场上或不再是单位，不造成伤害'); break; }
       if (甲 === 乙) {
                 const 双倍 = 武力(g, 甲) * 2;
-        记录(g, 甲.def.全名 + ' 与自己决斗（701.10c）：受到 ' + 双倍 + ' 点伤害');
+        记录(g, 甲.def.全名, ' 与自己决斗（701.10c）：受到 ', 双倍, ' 点伤害');
         伤害事件(g, item.来源 ?? item.card ?? null, [{ 目标: 甲, 数量: 双倍 }]);
         break;
       }
-      记录(g, 甲.def.全名 + ' 与 ' + 乙.def.全名 + ' 决斗（701.10）');
+      记录(g, 甲.def.全名, ' 与 ', 乙.def.全名, ' 决斗（701.10）');
             伤害事件(g, null, [
         { 目标: 甲, 数量: 武力(g, 乙) },           { 目标: 乙, 数量: 武力(g, 甲) },         ]);
       break;
@@ -5779,7 +5855,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       const 新主 = 解析受方(g, item, 步骤.在).find((x): x is Obj => typeof x !== 'number');
       if (!挂 || !新主) { 记录(g, '附上：找不到要挂的牌或新的单位'); break; }
       if (步骤.佩带) 写佩带在(g, 挂, 新主.iid); else 写附属在(g, 挂, 新主.iid);
-      记录(g, 挂.def.全名 + (步骤.佩带 ? ' 佩带在 ' : ' 附属在 ') + 新主.def.全名 + ' 上（102）');
+      记录(g, 挂.def.全名, (步骤.佩带 ? ' 佩带在 ' : ' 附属在 '), 新主.def.全名, ' 上（102）');
       break;
     }
     case '交换阵地': {
@@ -5793,7 +5869,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       乙主.阵地[乙阵] = 甲;
       写阵地(g, 甲, 乙阵);
       写阵地(g, 乙, 甲阵);
-      记录(g, 甲.def.全名 + ' 与 ' + 乙.def.全名 + ' 交换阵地（' + 甲阵 + ' ⇄ ' + 乙阵 + '）');
+      记录(g, 甲.def.全名, ' 与 ', 乙.def.全名, ' 交换阵地（', 甲阵, ' ⇄ ', 乙阵, '）');
       派发移动(g, 甲, { 交换对象: 乙 });
       派发移动(g, 乙, { 交换对象: 甲 });
       迎击检查(g, 甲, 乙阵, 乙主.index);
@@ -5815,8 +5891,7 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
         记忆: { ...(记忆宿主(item)?.记忆 ?? {}), ...(item.记忆 ?? {}) },
         标签: (item.card ?? item.来源)?.def.全名 + ' 的延迟触发（' + 步骤.事件 + '）',
       });
-      记录(g, '登记延迟触发（603.7）：' + 步骤.事件 + (限谁 !== undefined ? '（限 ' + g.players[限谁]!.name + ' 操控的）' : '')
-        + '，' + (步骤.时长 === '下一次' ? '下一次' : '直到回合结束'));
+      记录(g, '登记延迟触发（603.7）：', 步骤.事件, ...(限谁 !== undefined ? ['（限 ', 玩家名(g.players[限谁]), ' 操控的）'] : []), '，', (步骤.时长 === '下一次' ? '下一次' : '直到回合结束'));
       break;
     }
 
@@ -5834,20 +5909,20 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
           if (!item.目标.includes(v as 目标)) { item.目标.push(v as 目标); 记目标实例(item, v as 目标); }
         }
         if (缺目标) {
-          记录(g, (item.标签 ?? '') + '：这一段没有在进堆叠时指定目标，跳过');
+          记录(g, (item.标签 ?? ''), '：这一段没有在进堆叠时指定目标，跳过');
           item.上一步生效 = false;
           break;
         }
-                const 已到 = item.子步 && item.子步.步 === item.步骤游标 ? item.子步.子 : 0;
-        item.子步 = undefined;
+                const 已到 = 上下文(item).子步 && 上下文(item).子步.步 === 上下文(item).步骤游标 ? 上下文(item).子步.子 : 0;
+        上下文(item).子步 = undefined;
         let 结束 = true;
         for (let k = 已到; k < 段.效应.length; k++) {
           const 子 = 段.效应[k]!;
           if (k > 已到 && 子.条件 !== undefined && !判断(g, 控, 子.条件, 锚 ?? undefined, item)) continue;
           yield* 执行子步G(g, item, 子);
-                    if (找互动引用(子)) item.本次选择 = undefined;
+                    if (找互动引用(子)) 上下文(item).本次选择 = undefined;
           if (item.待选择) {
-            item.子步 = { 步: item.步骤游标 ?? 0, 子: k };
+            上下文(item).子步 = { 步: 上下文(item).步骤游标 ?? 0, 子: k };
             结束 = false;
             break;
           }
@@ -5858,14 +5933,14 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       case '重复': {
       
       const 步 = 步骤 as unknown as { 终止: Condition; 效应: ResolveStep[]; 最多?: number };
-      const 键 = item.步骤游标 ?? 0;
-      item.重复轮 ??= {};
-      let 轮 = item.重复轮[键] ?? 0;
+      const 键 = 上下文(item).步骤游标 ?? 0;
+      上下文(item).重复轮 ??= {};
+      let 轮 = 上下文(item).重复轮[键] ?? 0;
       const 上限 = 步.最多 ?? 99;
       const 锚 = item.来源 ?? item.card ?? null;
       for (;;) {
-        const 已到 = item.子步 && item.子步.步 === 键 ? item.子步.子 : 0;
-        item.子步 = undefined;
+        const 已到 = 上下文(item).子步 && 上下文(item).子步.步 === 键 ? 上下文(item).子步.子 : 0;
+        上下文(item).子步 = undefined;
         item.上一步生效 = undefined;
         let 挂起 = false;
         for (let k = 已到; k < 步.效应.length; k++) {
@@ -5873,15 +5948,15 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
           const 子条件 = (子 as { 条件?: Condition }).条件;
           if (子条件 !== undefined && !判断(g, item.操控者, 子条件, 锚 ?? undefined, item)) continue;
           yield* 执行子步G(g, item, 子);
-                    if (找互动引用(子)) item.本次选择 = undefined;
-          if (item.待选择) { item.子步 = { 步: 键, 子: k }; 挂起 = true; break; }
+                    if (找互动引用(子)) 上下文(item).本次选择 = undefined;
+          if (item.待选择) { 上下文(item).子步 = { 步: 键, 子: k }; 挂起 = true; break; }
         }
         if (挂起) return;
         轮 += 1;
-        item.重复轮[键] = 轮;
+        上下文(item).重复轮[键] = 轮;
         if (判断(g, item.操控者, 步.终止, 锚 ?? undefined, item)) break;
-                if (item.上一步生效 === false) { 记录(g, (item.标签 ?? '') + '：这一轮没有产生效果，停止'); break; }
-        if (轮 >= 上限) { 记录(g, (item.标签 ?? '') + '：重复达到上限 ' + 上限 + ' 次，停止'); break; }
+                if (item.上一步生效 === false) { 记录(g, (item.标签 ?? ''), '：这一轮没有产生效果，停止'); break; }
+        if (轮 >= 上限) { 记录(g, (item.标签 ?? ''), '：重复达到上限 ', 上限, ' 次，停止'); break; }
       }
       item.上一步生效 = true;
       break;
@@ -5891,9 +5966,9 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
         const 步 = 步骤 as { 标签?: string; 玩家?: 玩家指向; 记到?: 记到规格; 选项: { 标签: string; 值?: string | number; 效应?: ResolveStep[] }[] };
         const 选者 = 步.玩家 !== undefined ? (解析玩家们(g, item, 步.玩家)[0] ?? item.操控者) : item.操控者;
         let 下标: number | undefined;
-        if (item.本次选择 !== undefined) {
-          const 键 = item.本次选择[0];
-          item.本次选择 = undefined;
+        if (上下文(item).本次选择 !== undefined) {
+          const 键 = 上下文(item).本次选择[0];
+          上下文(item).本次选择 = undefined;
           下标 = typeof 键 === 'string' ? Number(键) : (typeof 键 === 'number' ? 键 : undefined);
         }
         if (下标 === undefined) {
@@ -5905,18 +5980,18 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
           return;
         }
         const 项 = 步.选项[下标];
-        if (!项) { 记录(g, '选项：选项下标不合法（' + 下标 + '）'); break; }
-        记录(g, (步.标签 ?? '选择') + ' → ' + 项.标签);
+        if (!项) { 记录(g, '选项：选项下标不合法（', 下标, '）'); break; }
+        记录(g, (步.标签 ?? '选择'), ' → ', 项.标签);
         item.产物 = 项.值 ?? 下标;
-                const 已到 = item.子步 && item.子步.步 === item.步骤游标 ? item.子步.子 : 0;
-        item.子步 = undefined;
+                const 已到 = 上下文(item).子步 && 上下文(item).子步.步 === 上下文(item).步骤游标 ? 上下文(item).子步.子 : 0;
+        上下文(item).子步 = undefined;
         const 列 = 项.效应 ?? [];
         for (let k = 已到; k < 列.length; k++) {
           const 子 = 列[k]!;
           if (k > 已到 && 子.条件 !== undefined && !判断(g, item.操控者, 子.条件, item.来源 ?? item.card ?? undefined, item)) continue;
           yield* 执行子步G(g, item, 子);
-          if (找互动引用(子)) item.本次选择 = undefined;
-          if (item.待选择) { item.子步 = { 步: item.步骤游标 ?? 0, 子: k }; break; }
+          if (找互动引用(子)) 上下文(item).本次选择 = undefined;
+          if (item.待选择) { 上下文(item).子步 = { 步: 上下文(item).步骤游标 ?? 0, 子: k }; break; }
         }
         item.上一步生效 = true;
         break;
@@ -5926,19 +6001,19 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       const pl = g.players[谁]!;
       const X = typeof 步骤.数量 === 'number' ? 步骤.数量
         : 取值(g, item.操控者, 步骤.数量, item.来源 ?? undefined, 记忆宿主(item) ?? undefined, item.宣告X, item.事件);
-            if (X <= 0) { 记录(g, g.players[谁]!.name + ' 观星 0：事件不发生（701.5b）'); break; }
-            if (pl.library.length === 0) { 记录(g, g.players[谁]!.name + ' 观星 ' + X + '：牌库是空的，省略该动作（101.3）'); break; }
+            if (X <= 0) { 记录(g, 玩家名(g.players[谁]), ' 观星 0：事件不发生（701.5b）'); break; }
+            if (pl.library.length === 0) { 记录(g, 玩家名(g.players[谁]), ' 观星 ', X, '：牌库是空的，省略该动作（101.3）'); break; }
       const 看 = Math.min(X, pl.library.length);
       const 牌 = 检视区域(g, item.操控者, [谁], '牌库', 看).牌;
       const 记忆 = item as unknown as { 观星顶?: Obj[]; 观星底?: Obj[] };
-      const 答 = (item.本次选择 ?? []).filter((x): x is Obj => typeof x === 'object' && x !== null && 'uid' in x);
-      item.本次选择 = undefined;
+      const 答 = ((上下文(item).本次选择 ?? []) as (Obj | number | string)[]).filter((x): x is Obj => typeof x === 'object' && x !== null && 'uid' in x);
+      上下文(item).本次选择 = undefined;
             if (记忆.观星顶 === undefined) {
         if (item.待选择 === undefined && 答.length === 0) {  }
-                if (item.观星已问顶) {
+                if (上下文(item).观星已问顶) {
           记忆.观星顶 = 答;
         } else {
-          item.观星已问顶 = true;
+          上下文(item).观星已问顶 = true;
           item.待选择 = {
             类型: '选', 选什么: '物件',
             标签: '观星 ' + X + '：点你要**置于牌库顶**的牌（先点的在上面；不点的沉底）',
@@ -5953,10 +6028,10 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
             const 余 = 牌.filter((c) => !记忆.观星顶!.includes(c));
       
       if (记忆.观星底 === undefined && 余.length > 0) {
-        if (item.观星已问底) {
+        if (上下文(item).观星已问底) {
           记忆.观星底 = 答;
         } else {
-          item.观星已问底 = true;
+          上下文(item).观星已问底 = true;
           item.待选择 = {
             类型: '选', 选什么: '物件',
             标签: '观星 ' + X + '：其余 ' + 余.length + ' 张**全部**按置底的顺序点（先点的在上面）',
@@ -5972,76 +6047,73 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
             for (const c of 牌) { const i2 = pl.library.indexOf(c); if (i2 >= 0) pl.library.splice(i2, 1); }
       for (const c of [...底].reverse()) pl.library.unshift(c);
       for (const c of [...记忆.观星顶!].reverse()) pl.library.push(c);
-      记录(g, g.players[谁]!.name + ' 观星 ' + X + '：'
-        + (记忆.观星顶!.length ? 记忆.观星顶!.map((c) => c.def.全名).join('、') + ' 置顶' : '没有置顶')
-        + '，' + 底.length + ' 张置底');
-            if (!(item as unknown as { 观星已派?: boolean }).观星已派) {
-        (item as unknown as { 观星已派?: boolean }).观星已派 = true;
+      记录(g, 玩家名(g.players[谁]), ' 观星 ', X, '：', (记忆.观星顶!.length ? 记忆.观星顶!.map((c) => 牌名(c)).join('、') + ' 置顶' : '没有置顶'), '，', 底.length, ' 张置底');
+            if (!上下文(item).观星已派) {
+        上下文(item).观星已派 = true;
         排队事件触发(g, '观星', 谁);
       }
       break;
     }
       case '查看': {
-                        const 要挑 = (步骤 as { 选?: Selector }).选;
-        if (要挑) {
-          const 存键 = '查看挑_' + (item.步骤游标 ?? 0);
-          if (item.本次选择 !== undefined) {
-            const 挑中 = item.本次选择.filter((x): x is Obj => typeof x !== 'number');
-                        写到记忆(g, item, 要挑.记到, 挑中);
-            item.本次选择 = undefined;
-            const 全 = (读记忆(item, 存键) as Obj[] | undefined) ?? [];
-            const 去处 = (步骤 as { 去处?: string }).去处 ?? '手牌';
-            const 其余 = (步骤 as { 其余?: string }).其余;
-            const 放 = (c: Obj, 去哪: string) => {
-                            if (去哪 === '暂存') { 移到区域(g, c, '暂存'); (item.暂存 ??= []).push(c); return; }
-              const 区: Zone = 去哪 === '墓地' ? '墓地' : 去哪 === '放逐区' ? '放逐区'
-                : (去哪 === '牌库顶' || 去哪 === '牌库底') ? '牌库' : '手牌';
-              移到区域(g, c, 区);
-              if (去哪 === '牌库底') { const 库 = g.players[当前拥有者(g, c)]!.library; const i2 = 库.indexOf(c); if (i2 >= 0) { 库.splice(i2, 1); 库.unshift(c); } }
-            };
-        for (const c of 挑中) 放(c, 去处);
-        if (其余) for (const c of 全) if (!挑中.includes(c)) 放(c, 其余);
-        break;
-      }
-    const 看的人0 = item.操控者;
-    const 记忆于 = 要挑.于 && typeof 要挑.于 === 'object' && '记忆' in 要挑.于
-      ? (读记忆(item, (要挑.于 as { 记忆: string }).记忆) as Obj[] | undefined) : undefined;
-    let 给看0: Obj[];
-    let 谁0: string[];
-    if (记忆于) { 给看0 = 记忆于; 谁0 = [g.players[看的人0]!.name]; }
-    else {
-      const 看几张0 = 步骤.数量 === '全部' ? Number.MAX_SAFE_INTEGER : Math.max(1, 步骤.数量 ?? 1);
-      const 视 = 检视区域(g, 看的人0, 解析玩家们(g, item, 步骤.来源), 步骤.区域 ?? '牌库顶', 看几张0);
-      给看0 = 视.牌.slice(0, 步骤.数量 === '全部' ? 视.牌.length : Math.max(1, 步骤.数量 ?? 1));
-      谁0 = 视.谁们的;
-    }
-      if (!给看0.length) { 记录(g, g.players[看的人0]!.name + ' 查看：' + 谁0.join('、') + ' 是空的'); break; }
-      item.产物 = 给看0;
-      存记忆(g, item, 存键, 给看0);
-      const 候选0 = 给看0.filter((c) => 符合选择器(g, c, 要挑, item.来源 ?? null, item.操控者, 有效特征(g, c)));
-    item.待选择 = { 类型: '选', 选什么: '物件', 玩家: 看的人0,
-      标签: '查看 ' + 谁0.join('、') + '：挑一张' + (要挑.数量 && 要挑.数量 !== '全部' && 要挑.数量.最小 === 0 ? '（可以不选）' : ''),
-      数量: (要挑.数量 && 要挑.数量 !== '全部') ? 要挑.数量 : { 最小: 1, 最大: 1 },
-      ...(要挑.数量 && 要挑.数量 !== '全部' && 要挑.数量.最小 === 0 ? { 可取消: true } : {}),
-      候选: 候选0.map((c) => ({ 键: c.iid, 名称: c.def.全名 })),
-      查看: 给看0.map((c) => ({ 键: c.iid, 名称: c.def.全名 })) };
-      return;
-    }
-    if (item.本次选择 !== undefined) { item.本次选择 = undefined; break; }
-    const 看的人 = item.操控者;
-        const 玩家们 = 解析玩家们(g, item, 步骤.来源);
+        const 要挑 = (步骤 as { 选?: Selector }).选;
+        const 看的人 = item.操控者;
         const 区域 = 步骤.区域 ?? '牌库顶';
+        const 玩家们 = 解析玩家们(g, item, 步骤.来源);
         const 看几张 = 步骤.数量 === '全部' ? Number.MAX_SAFE_INTEGER : Math.max(1, 步骤.数量 ?? 1);
+        if (要挑) {
+          const 存键 = '查看挑_' + (上下文(item).步骤游标 ?? 0);
+          if (上下文(item).本次选择 === undefined) {
+            const 记忆于 = 要挑.于 && typeof 要挑.于 === 'object' && '记忆' in 要挑.于
+              ? (读记忆(item, (要挑.于 as { 记忆: string }).记忆) as Obj[] | undefined) : undefined;
+            let 给看0: Obj[];
+            let 谁0: string[];
+            if (记忆于) { 给看0 = 记忆于; 谁0 = [g.players[看的人]!.name]; }
+            else {
+              const 视 = 检视区域(g, 看的人, 玩家们, 区域, 看几张);
+              给看0 = 视.牌.slice(0, 看几张);
+              谁0 = 视.谁们的;
+            }
+            if (!给看0.length) { 记录(g, 玩家名(g.players[看的人]), ' 查看：', 谁0.join('、'), ' 是空的'); break; }
+            item.产物 = 给看0;
+            存记忆(g, item, 存键, 给看0);
+            const 候选0 = 给看0.filter((c) => 符合选择器(g, c, 要挑, item.来源 ?? null, item.操控者, 有效特征(g, c)));
+            const 挑数 = (要挑.数量 && 要挑.数量 !== '全部') ? 要挑.数量 : { 最小: 1, 最大: 1 };
+            yield* 问面板G(g, item, { 类型: '选', 选什么: '物件', 玩家: 看的人,
+              标签: '查看 ' + 谁0.join('、') + '：挑一张' + (挑数.最小 === 0 ? '（可以不选）' : ''),
+              数量: 挑数,
+              ...(挑数.最小 === 0 ? { 可取消: true } : {}),
+              候选: 候选0.map((c) => ({ 键: c.iid, 名称: c.def.全名 })),
+              查看: 给看0.map((c) => ({ 键: c.iid, 名称: c.def.全名 })) } as never);
+          }
+          const 挑中 = ((上下文(item).本次选择 ?? []) as (Obj | number | string)[]).filter((x): x is Obj => typeof x !== 'number');
+          写到记忆(g, item, 要挑.记到, 挑中);
+          上下文(item).本次选择 = undefined;
+          const 全 = (读记忆(item, 存键) as Obj[] | undefined) ?? [];
+          const 去处 = (步骤 as { 去处?: string }).去处 ?? '手牌';
+          const 其余 = (步骤 as { 其余?: string }).其余;
+          const 放 = (c: Obj, 去哪: string) => {
+            if (去哪 === '暂存') { 移到区域(g, c, '暂存'); (item.暂存 ??= []).push(c); return; }
+            const 区: Zone = 去哪 === '墓地' ? '墓地' : 去哪 === '放逐区' ? '放逐区'
+              : (去哪 === '牌库顶' || 去哪 === '牌库底') ? '牌库' : '手牌';
+            移到区域(g, c, 区);
+            if (去哪 === '牌库底') { const 库 = g.players[当前拥有者(g, c)]!.library; const i2 = 库.indexOf(c); if (i2 >= 0) { 库.splice(i2, 1); 库.unshift(c); } }
+          };
+          for (const c of 挑中) 放(c, 去处);
+          if (其余) for (const c of 全) if (!挑中.includes(c)) 放(c, 其余);
+          break;
+        }
         const { 牌, 谁们的 } = 检视区域(g, 看的人, 玩家们, 区域, 看几张);
-        if (!牌.length) { 记录(g, g.players[看的人]!.name + ' 查看：' + 谁们的.join('、') + ' 是空的'); break; }
+        if (!牌.length) { 记录(g, 玩家名(g.players[看的人]), ' 查看：', 谁们的.join('、'), ' 是空的'); break; }
         const 要看 = 步骤.数量 === '全部' ? 牌.length : Math.max(1, 步骤.数量 ?? 1);
         const 给看 = 牌.slice(0, 要看);
-                        item.产物 = 给看;
-        item.待选择 = { 类型: '查看', 玩家: 看的人,
-                  标签: '查看 ' + 谁们的.join('、') + '（点「查看」打开）',
+        item.产物 = 给看;
+        yield* 问面板G(g, item, { 类型: '查看', 玩家: 看的人,
+          标签: '查看 ' + 谁们的.join('、') + '（点「查看」打开）',
           查看: 给看.map((c) => ({ 键: c.iid, 名称: c.def.全名 })),
-          ...(步骤.等双方确认 ? { 等双方确认: true } : {}) };
-        return;                             }
+          ...(步骤.等双方确认 ? { 等双方确认: true } : {}) } as never);
+        上下文(item).本次选择 = undefined;
+        break;
+      }
       case '设': {
         const 值 = 条件操作数(g, item.操控者, (步骤 as { 值: 条件值 }).值, item.来源 ?? undefined, item)?.值;
         const 属性 = (步骤 as { 属性: string }).属性;
@@ -6058,19 +6130,19 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
       case '明置':
         for (const t2 of 解析受方(g, item, 步骤.to)) {
           if (typeof t2 === 'number') continue;
-          设面(g, t2, '明置', item.操控者);
+          明置(g, t2, item.操控者);
         }
         break;
       case '暗置':
                 for (const t2 of 解析受方(g, item, 步骤.to)) {
           if (typeof t2 === 'number') continue;
-          设面(g, t2, '暗置', item.操控者);
+          暗置(g, t2, item.操控者);
         }
         break;
       case '翻面':
                                                                 for (const t2 of 解析受方(g, item, 步骤.to)) {
           if (typeof t2 === 'number') continue;
-          记录(g, '701.27c：' + t2.def.全名 + ' 不是双面牌，翻面什么都不发生');
+          记录(g, '701.27c：', 牌名(t2), ' 不是双面牌，翻面什么都不发生');
         }
         break;
     case '体力': {
@@ -6096,11 +6168,11 @@ function 付数字费待选择(g: GameState, 玩家: number, 费: number, 对象
     }
   }
     const 结果键 = (步骤 as { 结果?: string }).结果;
-  if (结果键 !== undefined) (item.可选结果 ??= {})[结果键] = item.上一步生效 === true;
+  if (结果键 !== undefined) (上下文(item).可选结果 ??= {})[结果键] = item.上一步生效 === true;
       const 步可选 = (步骤 as { 可选?: true | { 结果?: string } }).可选;
   if (步可选 !== undefined && item.上一步生效 === false) {
-    const 可选键 = typeof 步可选 === 'object' && 步可选.结果 ? 步可选.结果 : '@可选' + item.步骤游标;
-    if (item.可选结果?.[可选键] === true) item.可选结果[可选键] = false;
+    const 可选键 = typeof 步可选 === 'object' && 步可选.结果 ? 步可选.结果 : '@可选' + 上下文(item).步骤游标;
+    if (上下文(item).可选结果?.[可选键] === true) 上下文(item).可选结果[可选键] = false;
   }
   yield* 检查状态动作G(g);
 }
@@ -6116,23 +6188,23 @@ export function* 检查状态动作G(g: GameState): Generator<请求, boolean, A
     }
     {
       for (const o of g.战场.slice()) {
-        const 是单位 = 是类别(g, o, '单位');                       if (是单位 && 体力上限(g, o) <= 0) { 记录(g, o.def.全名 + ' 体力上限为 0（704.5c）'); yield* 置入墓地G(g, o); 本轮 = true; continue; }
-                if (是单位 && o.记忆['致命伤害'] && !带词(g, o, '不屈')) { 记录(g, o.def.全名 + ' 受到致命伤害被消灭（704.5e）'); yield* 置入墓地G(g, o); 本轮 = true; continue; }
+        const 是单位 = 是类别(g, o, '单位');                       if (是单位 && 体力上限(g, o) <= 0) { 记录(g, 牌名(o), ' 体力上限为 0（704.5c）'); yield* 置入墓地G(g, o); 本轮 = true; continue; }
+                if (是单位 && o.记忆['致命伤害'] && !带词(g, o, '不屈')) { 记录(g, 牌名(o), ' 受到致命伤害被消灭（704.5e）'); yield* 置入墓地G(g, o); 本轮 = true; continue; }
         if (是单位 && o.记忆['致命伤害'] && 带词(g, o, '不屈')) 写记忆(g, o, '致命伤害', false);                   if (是单位 && 当前伤害(g, o) >= 体力上限(g, o) && 带词(g, o, '不屈')) {
                   } else if (是单位 && 当前伤害(g, o) >= 体力上限(g, o)) {
-          记录(g, o.def.全名 + ' 受到致死伤害被消灭');
+          记录(g, 牌名(o), ' 受到致死伤害被消灭');
           yield* 置入墓地G(g, o); 本轮 = true; continue;
         }
-                if (是类别(g, o, '化身') && 灵值(g, o) <= 0) { 记录(g, o.def.全名 + ' 的灵值为 0（704.5f）'); yield* 置入墓地G(g, o); 本轮 = true; continue; }
+                if (是类别(g, o, '化身') && 灵值(g, o) <= 0) { 记录(g, 牌名(o), ' 的灵值为 0（704.5f）'); yield* 置入墓地G(g, o); 本轮 = true; continue; }
                                 if (有词(g, o, '附属')) {
           const 在 = o.附属在;
           const 宿主 = 在 !== undefined && 在 > 1 ? g.战场.find((x) => x.iid === 在) : undefined;
           const 特 = 有效特征(g, o).关键词.find((k) => k.名称 === '附属')?.特征;
           const 合法 = 在 !== undefined && (在 <= 1 || !!宿主) && (!特 || 在 <= 1 || (!!宿主 && 符合筛选(g, 宿主, 特)));
-          if (!合法) { 记录(g, o.def.全名 + ' 未附属于任何合法对象（704.5l）'); yield* 置入墓地G(g, o); 本轮 = true; continue; }
+          if (!合法) { 记录(g, 牌名(o), ' 未附属于任何合法对象（704.5l）'); yield* 置入墓地G(g, o); 本轮 = true; continue; }
         }
-                if (!是单位 && 当前伤害(g, o) > 0) { 写伤害(g, o, 0); 记录(g, o.def.全名 + ' 不再是单位，移去已损失的体力（704.5g）'); 本轮 = true; }
-                if (!是单位 && o.阵地) { g.players[有效控制器(g, o)]!.阵地[o.阵地] = null; 写阵地(g, o, null); 记录(g, o.def.全名 + ' 非单位实体被移出阵地（704.5h）'); 本轮 = true; }
+                if (!是单位 && 当前伤害(g, o) > 0) { 写伤害(g, o, 0); 记录(g, 牌名(o), ' 不再是单位，移去已损失的体力（704.5g）'); 本轮 = true; }
+                if (!是单位 && o.阵地) { g.players[有效控制器(g, o)]!.阵地[o.阵地] = null; 写阵地(g, o, null); 记录(g, 牌名(o), ' 非单位实体被移出阵地（704.5h）'); 本轮 = true; }
       }
                               for (const pl of g.players) {
         const 无双 = g.战场.filter((o) => 有效控制器(g, o) === pl.index && (有效特征(g, o).超类别 ?? []).includes('无双'));           const seen = new Map<string, Obj[]>();
@@ -6174,7 +6246,7 @@ export function* 检查状态动作G(g: GameState): Generator<请求, boolean, A
         if (已问过) {
           const 留 = new Set(g.待问!.回答 ?? []);
           const 保留 = 列.find((o) => 留.has(o.iid)) ?? 列[0]!;
-          for (const o of 列) if (o !== 保留) { 放逐(g, o); 记录(g, '化身规则：' + o.def.全名 + ' 被放逐（704.5j，同名）'); 本轮 = true; }
+          for (const o of 列) if (o !== 保留) { 放逐(g, o); 记录(g, '化身规则：', 牌名(o), ' 被放逐（704.5j，同名）'); 本轮 = true; }
           g.待问 = undefined;
         } else if (!g.待问) {
           g.待问 = { 玩家: pl.index, 类型: '选',
@@ -6188,7 +6260,7 @@ export function* 检查状态动作G(g: GameState): Generator<请求, boolean, A
       const 各区: [string, Obj[]][] = [['墓地', q.graveyard], ['牌库', q.library], ['手牌', q.hand], ['放逐区', g.放逐区]];
       for (const [区名, 区] of 各区) {
         for (let i = 区.length - 1; i >= 0; i--) {
-          if (区[i]!.是指示物) { 记录(g, 区[i]!.def.全名 + ' 在' + 区名 + '中消失（112.8）'); 区.splice(i, 1); 本轮 = true; }
+          if (区[i]!.是指示物) { 记录(g, 区[i]!.def.全名, ' 在', 区名, '中消失'); 区.splice(i, 1); 本轮 = true; }
         }
       }
     }
@@ -6202,7 +6274,7 @@ export function* 检查状态动作G(g: GameState): Generator<请求, boolean, A
 
 function 结束对局(g: GameState, 胜者: number | null, 原因: string): void {
   g.over = true; g.winner = 胜者;
-  记录(g, '对局结束：' + (胜者 === null ? '平手' : g.players[胜者]!.name + ' 获胜') + ' —— ' + 原因);
+  记录(g, '对局结束：', (胜者 === null ? '平手' : 玩家名(g.players[胜者]) + ' 获胜'), ' —— ', 原因);
 }
 
 function* 执行动作G(g: GameState, p: number, act: Action): Generator<请求, void, Action | null> {
@@ -6237,6 +6309,9 @@ export interface 宣告决定 {
   模式数量?: { 最小: number; 最大: number };
   
   规格?: 规格[];
+
+  /** 可以宣告“不选择任何模式”，能力不进入堆叠。 */
+  可取消?: boolean;
 }
 
 export interface 请求 {
@@ -6308,7 +6383,7 @@ function* 优先权G(g: GameState, opts: 时机选项, 步骤: string, p: number
   }
   if (!能否让过(g, p, 步骤)) {
     const 必须打 = g.战场.filter((u) => 有效控制器(g, u) === p && 有必须发起战斗(g, u) && 可宣告攻击(g, p, u));
-    记录(g, '必须发起战斗（146）：' + g.players[p]!.name + ' 的 ' + 必须打.map((u) => u.def.全名).join('、') + ' 还能进攻，不能空过');
+    记录(g, '必须发起战斗（146）：', 玩家名(g.players[p]), ' 的 ', 必须打.map((u) => 牌名(u)).join('、'), ' 还能进攻，不能空过');
     return '动作';
   }
   return '让过';
@@ -6316,13 +6391,12 @@ function* 优先权G(g: GameState, opts: 时机选项, 步骤: string, p: number
 
 function* 结算顶端G(g: GameState, opts: 时机选项, 步骤: string): Generator<请求, boolean, Action | null> {
   const 顶 = g.stack[g.stack.length - 1]!;
-  if (!顶.已开始 && 顶.种类 !== '令符') 记录(g, '结算：' + 顶.标签);
   if (顶.待定目标 && 顶.待定目标.length && 顶.来源) {
     const 缺目标 = 顶.待定目标.some((sp: TargetSpec) =>
       候选目标(g, 有效控制器(g, 顶.来源!), sp, 顶.来源).length < sp.数量.最小);
     if (缺目标) {
       堆叠弹出(g);
-      记录(g, 顶.标签 + '：没有合法目标，从堆叠移除（603.3f），不结算');
+      记录(g, 顶.标签, '：没有合法目标，从堆叠移除（603.3f），不结算');
       return true;
     }
     const 规格表 = 建规格(g, 顶.来源, 顶.待定目标, 顶.事件, 顶.card?.def.能力?.目标);
@@ -6330,7 +6404,7 @@ function* 结算顶端G(g: GameState, opts: 时机选项, 步骤: string): Gener
       决定: { 类型: '宣告', 标签: 顶.标签, 来源iid: 顶.来源.iid, 规格: 规格表 } };
     if (!答 || 答.种类 !== '宣告') {
       堆叠弹出(g);
-      记录(g, 顶.标签 + '：未选目标，从堆叠移除');
+      记录(g, 顶.标签, '：未选目标，从堆叠移除');
       return true;
     }
     const 列表: 目标[] = [];
@@ -6346,13 +6420,7 @@ function* 结算顶端G(g: GameState, opts: 时机选项, 步骤: string): Gener
     目标落定(g, 顶);
     return false;
   }
-  if (!(yield* 结算堆叠顶G(g))) {
-    const 顶2 = g.stack[g.stack.length - 1]!;
-    const 问谁 = 顶2.待选择 && 顶2.待选择.类型 === '选' ? 顶2.待选择.玩家 : 顶2.操控者;
-    const 答 = yield { 玩家: 问谁, 时机: opts, 步骤, 决定: 顶2.待选择 as never };
-    应用选择(g, 顶2, 答);
-    return false;
-  }
+  yield* 结算堆叠顶G(g);
   return true;
 }
 
@@ -6376,7 +6444,7 @@ export function* 进行回合G(g: GameState): Generator<请求, void, Action | n
   该玩家.landsPlayedThisTurn = 0;
     写事件记录(g, g.事件记录.filter((e) => e.回合 >= g.turn - 1));
   if ((该玩家.跳过['重置步骤'] ?? 0) > 0) {              该玩家.跳过['重置步骤'] = 该玩家.跳过['重置步骤']! - 1;
-    记录(g, 该玩家.name + ' 的重置步骤被略过（还剩 ' + 该玩家.跳过['重置步骤'] + ' 次）');
+    记录(g, 该玩家.name, ' 的重置步骤被略过（还剩 ', 该玩家.跳过['重置步骤'], ' 次）');
   } else {
     for (const o of g.战场) {
     if (有效控制器(g, o) !== p) continue;                               if (有效特征(g, o).不能重置) continue;
@@ -6384,7 +6452,7 @@ export function* 进行回合G(g: GameState): Generator<请求, void, Action | n
   }
         写连续效应(g, g.连续效应.filter((e) => !(e.时长 === '下一次重置步骤' && (e.到期玩家 === undefined || e.到期玩家 === p))));
   }
-  记录(g, '—— ' + g.players[p]!.name + ' 的第 ' + g.turn + ' 回合 ——', { 类型: '回合', 玩家: p });
+  记录(g, '—— ', 玩家名(g.players[p]), ' 的第 ', g.turn, ' 回合 ——', { 类型: '回合', 玩家: p });
     for (const q of g.players) {
     if (标记数量(q, '天命') >= 9) { 结束对局(g, q.index, q.name + ' 有九个天命标记（704.5q）'); return; }
   }
@@ -6487,7 +6555,7 @@ for (const p of 顺序) {
   const 项 = 合成(p, '调度宣告', [{ 操作: '选项', 标签: '要调度几张？', 记到: '张数', 选项 }]);
   yield* 跑链(项);
   const n = typeof 项.记忆?.张数 === 'number' ? 项.记忆.张数 : 下限;
-  if (!宣告调度(g, p, n)) { 记录(g, '⚠ 调度宣告无效，按 ' + 下限 + ' 张处理'); 宣告调度(g, p, 下限); }
+  if (!宣告调度(g, p, n)) { 记录(g, '⚠ 调度宣告无效，按 ', 下限, ' 张处理'); 宣告调度(g, p, 下限); }
 }
 
 for (const p of 顺序) {
@@ -6501,11 +6569,11 @@ for (const p of 顺序) {
   const d = 项.待选择;
   const 答 = yield { 玩家: p, 时机: 无时机, 步骤: d.标签, 决定: d as never };
   应用选择(g, 项, 答);
-      const 选 = (项.本次选择 ?? [])
+      const 选 = ((上下文(项).本次选择 ?? []) as (Obj | number | string)[])
     .map((x) => (typeof x === 'number' ? x : (x && typeof x === 'object' && 'iid' in x ? x.iid : undefined)))
     .filter((x): x is number => typeof x === 'number');
   if (!执行调度(g, p, 选)) {
-    记录(g, '⚠ 调度执行无效，自动选前 ' + n + ' 张');
+    记录(g, '⚠ 调度执行无效，自动选前 ', n, ' 张');
     执行调度(g, p, pl.hand.slice(0, n).map((x) => x.iid));
   }
 }
@@ -6654,9 +6722,9 @@ export function 排队宣告攻击触发(g: GameState, u: Obj, 受方?: number |
 export function* 执行战斗流程G(g: GameState, p: number, u: Obj, 期望目标?: 攻击对象): Generator<请求, void, Action | null> {
     g.战斗中 = true;
   g.当前进攻者 = u;                                         try {
-    if (!能发起战斗(g, p, u)) { 记录(g, u.def.全名 + ' 不满足发起战斗的条件，倒回发起之前（507.1b）'); return; }
+    if (!能发起战斗(g, p, u)) { 记录(g, 牌名(u), ' 不满足发起战斗的条件，倒回发起之前（507.1b）'); return; }
   记事件(g, '发起战斗', { 发起战斗者: u });
-  记录(g, '—— 战斗流程：' + u.def.全名 + '（507 战斗准备步骤）——');
+  记录(g, '—— 战斗流程：', 牌名(u), '（507 战斗准备步骤）——');
   yield* 优先权阶段G(g, 战斗时机, '战斗准备步骤');       if (g.over) return;
   if (u.区域 !== '战场' || !u.阵地) { 记录(g, '507.3：进攻单位离开阵地，战斗流程中止'); return; }
     if (!能发起战斗(g, p, u)) {
@@ -6665,8 +6733,11 @@ export function* 执行战斗流程G(g: GameState, p: number, u: Obj, 期望目�
     return;
   }
     let 目标: 攻击对象 | undefined;
+  let 排除目标: 攻击对象 | undefined;
   for (;;) {
-    const 选项 = 攻击选项们(g, p, u).filter((o) => 可支付数字费用(g, p, o.总费用, { 物件: u, 用途: '发起战斗' }));
+    const 选项 = 攻击选项们(g, p, u)
+      .filter((o) => !排除目标 || !同一攻击对象(o.目标, 排除目标))
+      .filter((o) => 可支付数字费用(g, p, o.总费用, { 物件: u, 用途: '发起战斗' }));
     let 选中: 攻击选项 | undefined;
     if (期望目标) 选中 = 选项.find((o) => 同一攻击对象(o.目标, 期望目标));
     else {
@@ -6703,9 +6774,10 @@ export function* 执行战斗流程G(g: GameState, p: number, u: Obj, 期望目�
     目标 = 选中.目标;
         if (选中.总费用 > 0) {
       const 步 = { 操作: '支付', 点数: { 最小: 选中.总费用, 最大: 选中.总费用 } } as unknown as ResolveStep;
-      const 子 = { 操控者: p, 步骤游标: 0, steps: [步],
-        待选择: undefined as never, 上一步生效: false, 已开始: true, 种类: '令符', id: 0,
+      const 子 = { 操控者: p, steps: [步],
+        待选择: undefined as never, 上一步生效: false, 种类: '令符', id: 0,
         标签: '宣告攻击费用：' + 选中.总费用 } as unknown as StackItem;
+      上下文(子).步骤游标 = 0;
       let 支付取消 = false;
       for (;;) {
          yield* 执行一步G(g, 子, 步);
@@ -6714,24 +6786,24 @@ export function* 执行战斗流程G(g: GameState, p: number, u: Obj, 期望目�
         if (!答付 || (答付.种类 === '决定' && 答付.接受 === false)) { 支付取消 = true; break; }
         应用选择(g, 子, 答付);
       }
+      // 选择和宣告之间支付；失败只回退到选择，不会走到下面的横置/宣告。
       if (支付取消 || !子.上一步生效) {
-        if (可宣告攻击(g, p, u)) {
-          记录(g, '508.2a：放弃本次支付，回到选择攻击对象');
-          continue;
-        }
-        (g.本回合不能发起战斗 ??= []).push({ iid: u.iid, 回合: g.turn });
-        记录(g, '508.2d：攻击费用不能支付且没有其他合法目标，战斗流程中止，该单位本回合不能再次发起战斗');
-        return;
+        // 未支付时，刚才选中的对象视为不可选；还有别的可支付对象就回去重选，
+        // 没有就把该对象排除后交给循环里“没有合法攻击对象”的流程处理（508.2f）。
+        const 余 = 攻击选项们(g, p, u)
+          .filter((o) => !同一攻击对象(o.目标, 选中.目标))
+          .filter((o) => 可支付数字费用(g, p, o.总费用, { 物件: u, 用途: '发起战斗' }));
+        if (!余.length) 排除目标 = 选中.目标;
+        continue;
       }
-      记录(g, g.players[p]!.name + ' 为攻击支付了 ' + 选中.总费用 + ' 点（'
-        + 选中.必需费用.map((r) => r.点名 + ' ' + r.点).join('；') + '）');
+      记录(g, 玩家名(g.players[p]), ' 为攻击支付了 ', 选中.总费用, ' 点（', 选中.必需费用.map((r) => r.点名 + ' ' + r.点).join('；'), '）');
     }
     break;
   }
   if (!目标) return;
       写横置(g, u, true);
   排队单位事件触发(g, '成为横置', u);
-  记录(g, u.def.全名 + ' 宣告攻击 ' + 攻击对象描述(g, 目标));
+  记录(g, 牌名(u), ' 宣告攻击 ', 攻击对象描述(g, 目标));
   g.当前战斗 = { 进攻者: u, 攻击对象: 目标 };
     const 攻击受方 = 目标.种类 === '玩家'
     ? 目标.玩家
@@ -6743,7 +6815,7 @@ export function* 执行战斗流程G(g: GameState, p: number, u: Obj, 期望目�
       const 首选 = yield* 询问伤害替代G(g, { 目标: 目标.玩家, 数量: 力, 来源: u, 战斗伤害: true });
       伤害事件(g, u, [{ 目标: 目标.玩家, 数量: 力, 战斗伤害: true }], 首选);
     }
-    else 记录(g, u.def.全名 + ' 武力为 0，不造成伤害（509.2）');
+    else 记录(g, 牌名(u), ' 武力为 0，不造成伤害（509.2）');
   } else {
                     const 挡 = (攻击受方 !== undefined && typeof 攻击受方 !== 'number' && 攻击受方.区域 === '战场')
       ? 攻击受方 : null;
@@ -6759,7 +6831,7 @@ export function* 执行战斗流程G(g: GameState, p: number, u: Obj, 期望目�
         if (给单位 > 0) 受方.push({ 目标: 挡, 数量: 给单位, 来源: u, 战斗伤害: true });
         if (攻剩 > 0) {
           受方.push({ 目标: 目标.玩家, 数量: 攻剩, 来源: u, 战斗伤害: true });
-          记录(g, '破竹（702.8b）：' + 攻 + ' 点中先给 ' + 挡.def.全名 + ' ' + 给单位 + ' 点，余 ' + 攻剩 + ' 点给玩家');
+          记录(g, '破竹（702.8b）：', 攻, ' 点中先给 ', 挡.def.全名, ' ', 给单位, ' 点，余 ', 攻剩, ' 点给玩家');
         }
       } else if (攻 > 0) {
         受方.push({ 目标: 挡, 数量: 攻, 来源: u, 战斗伤害: true });
@@ -6791,11 +6863,14 @@ export function 执行战斗流程(g: GameState, p: number, u: Obj, 目标: 攻�
 
 
 export function 有效能力列表(g: GameState, o: Obj): Ability[] {
-  const 印 = ((o.def.能力?.能力 ?? []) as Ability[]).map(解析能力);
+  const 印 = ((o.def.能力?.能力 ?? []) as Ability[]).map((ab) => {
+    if ((ab as { 种类?: string }).种类) return ab;
+    return 解析能力(关键词能力解(g, o, ab as unknown as import('./types.js').关键词能力条目) as Ability);
+  });
   if (o.区域 !== '战场') return 印;                   const f = 有效特征(g, o);
   if (f.失去所有能力) return 印;
   const 授 = f.关键词.filter((k) => !k.印制 && 能解析(k.名称))
-    .map((k) => 解析能力({ 名称: k.名称, ...(k.数值 !== undefined ? { 数值: k.数值 } : {}) } as 关键词能力 as Ability));
+    .map((k) => 解析能力(关键词能力解(g, o, k) as Ability));
     return [...印, ...授, ...f.获得能力];
 }
 
@@ -6851,10 +6926,10 @@ export function* 执行特殊动作G(g: GameState, p: number, o: Obj, 索引: nu
   if (ab.可执行者 !== '任意' && 有效控制器(g, o) !== p) return false;
   let 费 = 0;
   for (const f of ab.费用 ?? []) {
-    if (f.操作 !== '支付') { 记录(g, o.def.全名 + '：特殊动作费用含不支持的操作，跳过'); return false; }
+    if (f.操作 !== '支付') { 记录(g, 牌名(o), '：特殊动作费用含不支持的操作，跳过'); return false; }
     费 += 费用点数值(f.点数);
   }
-  if (!支付数字费用(g, p, 费, 支付源, { 物件: o, 用途: '特殊动作' })) { 记录(g, '特殊动作支付失败：' + o.def.全名); return false; }
+  if (!支付数字费用(g, p, 费, 支付源, { 物件: o, 用途: '特殊动作' })) { 记录(g, '特殊动作支付失败：', 牌名(o)); return false; }
   const item = { id: g.nextStackId++, 种类: '特殊动作' as const, 标签: o.def.全名 + (ab.标签 ? '：' + ab.标签 : ''),
     操控者: p, 来源: o, card: null, 目标: [], 目标槽: {}, 步骤游标: 0,
     steps: (ab.效应 ?? []) as ResolveStep[] } as unknown as StackItem;
@@ -6862,7 +6937,7 @@ export function* 执行特殊动作G(g: GameState, p: number, o: Obj, 索引: nu
      yield* 执行一步G(g, item, step);
     if (item.待选择) return false;
   }
-  记录(g, g.players[p]!.name + ' 执行特殊动作：' + item.标签);
+  记录(g, 玩家名(g.players[p]), ' 执行特殊动作：', item.标签);
   return true;
 }
 
@@ -6888,10 +6963,10 @@ export function* 启动能力G(g: GameState, p: number, o: Obj, 索引: number, 
   let 步骤: ResolveStep[] = (ab.效应 ?? []) as ResolveStep[];
   let 步骤模式: number[] | undefined;
   if (ab.模式) {
-    if (!模式们 || !模式们.length) { 记录(g, o.def.全名 + '：没有选模式，启动失败'); return false; }
+    if (!模式们 || !模式们.length) { 记录(g, 牌名(o), '：没有选模式，启动失败'); return false; }
     const 范围 = 模式数量范围(ab.模式);
-    if (模式们.length < 范围.最小 || 模式们.length > 范围.最大) { 记录(g, o.def.全名 + '：模式数量不合法，启动失败'); return false; }
-    if (!ab.模式.可重复 && new Set(模式们).size !== 模式们.length) { 记录(g, o.def.全名 + '：同一模式不能重复选'); return false; }
+    if (模式们.length < 范围.最小 || 模式们.length > 范围.最大) { 记录(g, 牌名(o), '：模式数量不合法，启动失败'); return false; }
+    if (!ab.模式.可重复 && new Set(模式们).size !== 模式们.length) { 记录(g, 牌名(o), '：同一模式不能重复选'); return false; }
     if (模式们.length === 1) {
             const 项 = ab.模式.选项[模式们[0]!];
       规格表 = [...目标槽们(项), ...条件组目标们(g, o, 项?.效应 ?? [])];
@@ -6914,7 +6989,7 @@ export function* 启动能力G(g: GameState, p: number, o: Obj, 索引: number, 
                     const 给了 = 目标已选 ? 目标已选[i] : undefined;
     if (给了 !== undefined) { 目标.push(给了); 目标槽[spec.目标名] = 给了; continue; }
         const 候选 = 候选目标(g, p, spec, o);
-    if (候选.length < spec.数量.最小) { 记录(g, o.def.全名 + '：目标不足，启动失败'); return false; }
+    if (候选.length < spec.数量.最小) { 记录(g, 牌名(o), '：目标不足，启动失败'); return false; }
     const 敌 = 候选.find((c) => (c.obj ? c.obj.操控者 !== p : c.玩家 !== p));
     const 取 = 敌 ?? 候选[0]!;
     目标.push(取.obj ?? 取.玩家!);
@@ -6951,11 +7026,11 @@ export function* 启动能力G(g: GameState, p: number, o: Obj, 索引: number, 
           .filter((x): x is Obj => !!x && x !== o && 有效控制器(g, x) === p && !当前横置(g, x)
             && (!(f as { 筛选?: 筛选 }).筛选 || 符合筛选(g, x, (f as { 筛选?: 筛选 }).筛选!)));
         const 量 = (f as { 数量?: { 最小: number; 最大: number } }).数量?.最小 ?? 0;
-        if (选.length < 量) { 记录(g, o.def.全名 + '：横置费用付不出（需要 ' + 量 + ' 个）'); 撤销(); return false; }
+        if (选.length < 量) { 记录(g, 牌名(o), '：横置费用付不出（需要 ', 量, ' 个）'); 撤销(); return false; }
         for (const x of 选.slice(0, 量)) {
           写横置(g, x, true);
           排队单位事件触发(g, '成为横置', x);
-          记录(g, g.players[p]!.name + ' 为启动 ' + o.def.全名 + ' 横置 ' + x.def.全名 + '（启动费用，602.1d）');
+          记录(g, 玩家名(g.players[p]), ' 为启动 ', 牌名(o), ' 横置 ', 牌名(x), '（启动费用，602.1d）');
         }
         break;
       }
@@ -6963,7 +7038,7 @@ export function* 启动能力G(g: GameState, p: number, o: Obj, 索引: number, 
         const 要弃 = f.宣告X ? (宣告X ?? 0) : f.数量.最小;
 
         const 选 = (费用弃牌 ?? []).filter((iid) => g.players[p]!.hand.some((c) => c.iid === iid && (!f.筛选 || 符合筛选(g, c, f.筛选))));
-        if (选.length < 要弃) { 记录(g, o.def.全名 + '：弃牌费用付不出（需要 ' + 要弃 + ' 张）'); 撤销(); return false; }
+        if (选.length < 要弃) { 记录(g, 牌名(o), '：弃牌费用付不出（需要 ', 要弃, ' 张）'); 撤销(); return false; }
         yield* 走弃牌操作G(g, p, 选.slice(0, 要弃).map((iid) => g.players[p]!.hand.find((x) => x.iid === iid)!).filter(Boolean), '（启动费用，602.1d）');
         break;
       }
@@ -6975,7 +7050,7 @@ export function* 启动能力G(g: GameState, p: number, o: Obj, 索引: number, 
         const 数 = f.数量?.最小 ?? 0;
         const 选 = (费用牺牲 ?? []).map((iid) => g.战场.find((x) => x.iid === iid))
           .filter((x): x is Obj => !!x && 有效控制器(g, x) === p && (!f.筛选 || 符合筛选(g, x, f.筛选)));
-        if (选.length < 数) { 记录(g, o.def.全名 + '：牺牲费用付不出（需要 ' + 数 + ' 个）'); 撤销(); return false; }
+        if (选.length < 数) { 记录(g, 牌名(o), '：牺牲费用付不出（需要 ', 数, ' 个）'); 撤销(); return false; }
         for (const x of 选.slice(0, 数)) yield* 牺牲G(g, x);
         break;
       }
@@ -6993,9 +7068,15 @@ export function* 启动能力G(g: GameState, p: number, o: Obj, 索引: number, 
         }
         break;
       }
-      case '设面': {
+      case '明置': {
         for (const t of 解析受方(g, 堆叠项 as never, (f as { 目标: RecipientRef }).目标)) {
-          if (typeof t !== 'number') 写面(g, t, (f as { 面: '明置' | '暗置' }).面);
+          if (typeof t !== 'number') 明置(g, t, 堆叠项.操控者);
+        }
+        break;
+      }
+      case '暗置': {
+        for (const t of 解析受方(g, 堆叠项 as never, (f as { 目标: RecipientRef }).目标)) {
+          if (typeof t !== 'number') 暗置(g, t, 堆叠项.操控者);
         }
         break;
       }
@@ -7004,7 +7085,7 @@ export function* 启动能力G(g: GameState, p: number, o: Obj, 索引: number, 
         break;
       }
       default:
-        记录(g, o.def.全名 + '：启动费用里有不支持的「' + String((f as { 操作: string }).操作) + '」，启动失败');
+        记录(g, 牌名(o), '：启动费用里有不支持的「', String((f as { 操作: string }).操作), '」，启动失败');
         撤销(); return false;
     }
   }
@@ -7013,7 +7094,7 @@ export function* 启动能力G(g: GameState, p: number, o: Obj, 索引: number, 
     const 已用 = 本回合用过的能力(o, g.turn);
     写记忆(g, o, '本回合已用能力', { 回合: g.turn, 索引: [...已用, 索引] });
   }
-  记录(g, g.players[p]!.name + ' 启动 ' + o.def.全名 + ' 的能力' + (ab.标签 ? '：' + ab.标签 : ''));
+  记录(g, 玩家名(g.players[p]), ' 启动 ', 牌名(o), ' 的能力', (ab.标签 ? '：' + ab.标签 : ''));
       记事件(g, '启动能力', { 启动角色: 拍LKI(g, o), 启动玩家: p });
   入队事件触发(g, { 事件: '启动能力', 启动角色: o, 启动玩家: p } as never);
   return true;

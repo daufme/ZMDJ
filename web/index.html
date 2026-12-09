@@ -526,6 +526,9 @@ body.竖屏 #转屏提示{ display:flex; }
   .logbox .logline{ white-space:pre-wrap; }
   .logbox .logturn{ white-space:pre-wrap; color:#ffd479; font-weight:700; background:rgba(255,212,121,.10); border-left:3px solid #ffd479; padding:2px 6px; margin:5px 0 3px; letter-spacing:.5px; }
   .logbox .logstep{ white-space:pre-wrap; color:#9fd0ff; }
+.logbox .l-牌名{ text-decoration:underline; text-underline-offset:2px; }
+.logbox .l-我{ color:#7ee08a; font-weight:600; }
+.logbox .l-对手{ color:#ff7b7b; font-weight:600; }
   .logbox .logme{ color:#7ee08a; font-weight:600; }
   .logbox .logfoe{ color:#ff7b7b; font-weight:600; }
   .logbox .logturn.logme{ color:#7ee08a; border-left-color:#7ee08a; background:rgba(126,224,138,.10); }
@@ -1336,7 +1339,7 @@ function 卡牌(c, 大, 只悬停) {
              + (c.面 === '暗置' ? '<span class="tag">暗置</span>' : '')
              + // ⚠ 关键词现在是**条目对象**（{名称,数值,印制}），不是字符串 —— 要取 .名称，
     //   直接 esc(k) 会渲染成 [object Object]
-    (c.关键词 || []).map((k) => '<span class="tag kw">' + esc(typeof k === 'string' ? k : (k.名称 ?? '') + (k.数值 !== undefined ? k.数值 : '')) + '</span>').join('');
+    (c.关键词 || []).map((k) => '<span class="tag kw">' + esc(typeof k === 'string' ? k : (k.名称 ?? '') + (typeof k.数值 === 'number' ? k.数值 : (k.数值 !== undefined ? 'X' : ''))) + '</span>').join('');
 
   return '<div class="card p' + c.操控者 + ((选中 === c.iid || 已挑(c.iid)) ? ' is-selected' : '')
     + 框类(c.iid, 选可点(c.iid)) + (c.横置 ? ' isTapped' : '')
@@ -2729,22 +2732,6 @@ function 我的座位号() {
   return (typeof 状态 !== 'undefined' && 状态 && 状态.我的座位 != null) ? 状态.我的座位 : 0;
 }
 
-function 着色玩家名(文本) {
-  const 玩家们 = (typeof 状态 !== 'undefined' && 状态 && Array.isArray(状态.players)) ? 状态.players : [];
-  if (!玩家们.length) return 文本;
-  const 我 = 状态.我的座位 == null ? 0 : 状态.我的座位;
-  const 名表 = 玩家们.map((p, i) => ({ 名: p && p.名字, 座: i }))
-    .filter((x) => x.名).sort((a, b) => b.名.length - a.名.length);
-  let 出 = 文本;
-  for (const { 名, 座 } of 名表) {
-    const 原 = esc(名);
-    const cls = 座 === 我 ? 'logme' : 'logfoe';
-    if (!出.includes(原)) continue;
-    if (出.includes('<span class="' + cls + '">' + 原 + '</span>')) continue;
-    出 = 出.split(原).join('<span class="' + cls + '">' + 原 + '</span>');
-  }
-  return 出;
-}
 
 function 同步日志(块, 原本贴底) {
   const el = document.getElementById('日志');
@@ -2763,19 +2750,20 @@ function 同步日志(块, 原本贴底) {
     日志窗口.总数 = 总数;
   }
   while (日志窗口.行.length > 100) { 日志窗口.行.shift(); (日志窗口.标记 ?? []).shift(); 日志窗口.起始++; }
-  const 文 = 日志窗口.行.join('\n');
+  const 文 = 日志窗口.行.map((l) => (l.段 || []).map((x) => x.文).join('')).join('\n');
   // 节点被右栏重建时会丢 dataset，但内容也会是空 -> 必须重画
   if (el.innerHTML !== '' && el.dataset.日志 === 文) return;
   const 旧顶 = el.scrollTop;
   el.dataset.日志 = 文;
   el.innerHTML = 日志窗口.行.map((l, i) => {
-    const t = 着色玩家名(esc(l));
+
+    const 基 = (l.段 || []).map((x) => (x.类 ? '<span class="l-' + esc(x.类) + '">' + esc(x.文) + '</span>' : esc(x.文))).join('');
+    const t = 基;
     const 条 = (日志窗口.标记 ?? [])[i];
     if (条 && 条.类型 === '回合') {
       const cls = typeof 条.玩家 === 'number' ? (条.玩家 === 我的座位号() ? ' logme' : ' logfoe') : '';
       return '<div class="logturn' + cls + '">' + t + '</div>';
     }
-    if (/(准备步骤|抓牌步骤|行动阶段|结束步骤|弃牌步骤)$/.test(l)) return '<div class="logstep">' + t + '</div>';
     return '<div class="logline">' + t + '</div>';
   }).join('');
   if (原本贴底) el.scrollTop = el.scrollHeight;

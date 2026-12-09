@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { GameState, Obj, StackItem } from './engine/state.js';
-import { 有效势力支持度 } from './engine/engine.js';
+import { 有效势力支持度 , 日志文本 } from './engine/engine.js';
 import { 阵地顺序, type 阵地 } from './engine/types.js';
 import {
   新对局, 整局G, type 请求, type Action, type 目标, type 攻击对象, type 支付对象,
@@ -461,7 +461,10 @@ function 改房<T>(房: 房间, fn: () => T): T {
     const 全 = 房.g && 房.g.log;
     if (全) {
       const 从 = 房.上次日志长 ?? 0;
-      for (let k = 从; k < 全.length; k++) { const 一条 = 全[k] ?? ''; console.log(一条); 写记录({ 类: '对局', 行: 一条 }); (房.本次日志 ??= []).push(一条); }
+      for (let k = 从; k < 全.length; k++) {
+        const 行 = 全[k]; const 一条 = 行 ? 日志文本(行) : '';
+        console.log(一条); 写记录({ 类: '对局', 行: 一条 }); (房.本次日志 ??= []).push(一条);
+      }
       房.上次日志长 = 全.length;
     }
     // ★ **非动作**请求（入座/发牌/组牌…）产生的日志行，就在这儿带编号写出 ✓
@@ -930,8 +933,12 @@ function 视图(房: 房间, 座位: number | null = null, 从日志?: number) {
     log: (() => {
       const 全 = 房.g.log;
       const 起 = 从日志 === undefined ? Math.max(0, 全.length - 100) : Math.max(0, Math.min(从日志, 全.length));
-      return { 起始: 起, 行: 全.slice(起), 总数: 全.length,
-  标记: 全.slice(起).map((_, i) => (房.g.log标记 ?? [])[起 + i] ?? null) };
+      const 行 = 全.slice(起).map((l) => ({
+        ...l,
+        段: l.段.map((x) => (x.玩家 === undefined ? x : { ...x, 类: x.玩家 === (座位 ?? 0) ? '我' : '对手' })),
+      }));
+      return { 起始: 起, 行, 总数: 全.length,
+  标记: 行.map((l) => l.标记 ?? null) };
     })(),
 
   };

@@ -194,7 +194,7 @@ export function 列出合法动作(g: GameState, p: number, opts: 时机选项):
     let 额外可行 = true;
     for (const f of 额外费们) {
       if (f.操作 === '支付') continue;
-      if (f.操作 === '失去体力' || f.操作 === '设面' || f.操作 === '移动') continue;
+      if (f.操作 === '失去体力' || f.操作 === '明置' || f.操作 === '暗置' || f.操作 === '移动') continue;
       const 数量 = (f as { 数量?: { 最小: number; 最大: number } }).数量?.最小 ?? 1;
       const 筛选c = (f as { 筛选?: 筛选 }).筛选;
       let 候选2: { iid: number; 名称: string }[] = [];

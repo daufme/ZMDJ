@@ -1,7 +1,7 @@
 
-import type { CardType, Faction, Supertype, 筛选, 筛选节点, 筛选条件, 筛选属性, 层修改, Selector, StaticAbility, Ability, 关键词能力, 关键词能力条目, 事件名, 事件记录, 历史查询, 筛选比较, Value, Condition, TriggeredAbility, 玩家连续效应, 事件参与者, 伤害产生方式 } from './types.js';
+import type { CardType, Faction, Supertype, 筛选, 筛选节点, 筛选条件, 筛选属性, 层修改, Selector, StaticAbility, Ability, 关键词能力, 关键词能力条目, 事件名, 事件记录, 历史查询, 筛选比较, Value, 值表达式, 路径表达式, 求值路径, 条件值, CardDef, Condition, TriggeredAbility, 玩家连续效应, 事件参与者, 伤害产生方式 } from './types.js';
 import { 牌面费用值 } from './费用.js';
-import type { GameState, Obj, StackItem, LKI } from './state.js';
+import type { GameState, Obj, StackItem, LKI, 触发事件 } from './state.js';
 import { 相对阵地, 相邻阵地, 斜对阵地, 加事件记录, 写事件记录, 盖章 } from './state.js';
 import type { 阵地 } from './types.js';
 import { 取事件字段类型 } from './事件定义.js';
@@ -9,75 +9,320 @@ import { 比较值 } from './比较.js';
 
 
 
-function 层值(v: unknown, 来源: Obj | null, g?: GameState): number {
-  if (typeof v === 'number') return v;
-  if (!v || typeof v !== 'object') return 0;
-  const o = v as Record<string, unknown>;
-  if ('记忆' in o) return Number(来源?.记忆[String(o['记忆'])] ?? 0);
-  if ('数' in o && g) {
-    const st = o as { 数: Selector; 操作?: string; 取?: 筛选属性 };
-    if ((st.操作 === undefined || st.操作 === '数量') && !st.取) return 符合选择器的物件数(g, 来源, st.数);
-    return 层统计值(g, 来源, st);
+/**
+ * 求值作用域：结算期间的隐式变量。
+ * - 事件：当前处理的事件（替代应用时是事件数据）
+ * - 项：当前结算的堆叠项（替代应用/子步骤的假项同样适用）
+ * - 控制器：做选择/归属判断的玩家
+ * - 解析受方：由 engine 注入，用于 玩家/相对 这类需要受方表达式的根
+ */
+export interface 求值作用域 {
+  事件?: 触发事件;
+  项?: StackItem;
+  控制器: number;
+  来源?: Obj | null;
+  解析受方?: (ref: unknown) => (Obj | number)[];
+}
+
+export type 求值结果 = unknown;
+
+function 求值报错(g: GameState, 路径: string, 原因: string): void {
+  g.log.push({ 段: [{ 文: '[T' + g.turn + '] [求值] ' + 路径 + '：' + 原因 }], 标记: null });
+}
+
+function 是物件(v: unknown): v is Obj {
+  return !!v && typeof v === 'object' && 'def' in v && 'iid' in v && '记忆' in v && '标记' in v;
+}
+function 是快照(v: unknown): v is LKI {
+  return !!v && typeof v === 'object' && 'def' in v && 'iid' in v && '名称' in v && !('记忆' in v);
+}
+function 是牌面(v: unknown): v is CardDef {
+  return !!v && typeof v === 'object' && '全名' in v && '类别' in v && '系列' in v && !('def' in v);
+}
+function 是游戏状态(v: unknown): v is GameState {
+  return !!v && typeof v === 'object' && 'players' in v && 'active' in v && '战场' in v;
+}
+
+function 段列(路径: 求值路径 | undefined): string[] {
+  if (路径 === undefined) return [];
+  return Array.isArray(路径) ? 路径.map(String) : [String(路径)];
+}
+
+function 求玩家属性(g: GameState, 座位: number, 属性: string): unknown {
+  const pl = g.players[座位];
+  if (!pl) { 求值报错(g, '玩家[' + 座位 + ']', '没有这个座位'); return undefined; }
+  switch (属性) {
+    case '体力': return pl.体力;
+    case '体力上限': return pl.lifeMax;
+    case '手牌数': return pl.hand.length;
+    case '牌库数': return pl.library.length;
+    case '墓地数': return pl.graveyard.length;
+    case '座位': case 'index': return pl.index;
+    case '名字': case 'name': return pl.name;
+    case '标记': return pl.标记;
+    default: return (pl as unknown as Record<string, unknown>)[属性];
   }
-  if ('历史' in o) {
-    if (!g) return 0;
-    const 条 = o['历史'] as 历史查询;
-    const 事件们 = 历史事件们(g, 条, undefined, 来源?.操控者 ?? 0);
-    const 操作 = (条 as Record<string, unknown>)['操作'] ?? '数量';
+}
+
+function 求游戏状态属性(g: GameState, 属性: string): unknown {
+  switch (属性) {
+    case 'active': return g.active;
+    case 'turn': case '回合': return g.turn;
+    case '当前步骤': return g.当前步骤;
+    case '战斗中': return g.战斗中;
+    case '当前进攻者': return g.当前进攻者;
+    default: return (g as unknown as Record<string, unknown>)[属性];
+  }
+}
+
+function 关键词名们(列: unknown[]): string[] {
+  return 列.map((k) => typeof k === 'string' ? k : String((k as { 名称?: unknown }).名称 ?? '')).filter((x) => x !== '');
+}
+
+function 求物件属性(g: GameState, 值: Obj | LKI, 属性: string, 印制: boolean): unknown {
+  const 牌 = 值.def;
+  if (印制) {
+    switch (属性) {
+      case '武力': return typeof 牌.武力 === 'number' ? 牌.武力 : undefined;
+      case '体力上限': return typeof 牌.体力上限 === 'number' ? 牌.体力上限 : undefined;
+      case '名称': return 牌.名称;
+      case '全名': return 牌.全名;
+      case '称号': return 牌.称号 ?? '';
+      case '类别': return 牌.类别;
+      case '副类别': return 牌.副类别 ?? [];
+      case '超类别': return 牌.超类别 ?? [];
+      case '势力': return 牌.势力 ?? [];
+      case '关键词': return 关键词名们((牌.能力?.能力 ?? []).map((a) => (a as { 名称?: string }).名称).filter(Boolean));
+      case '打出费用': { const v = 牌面费用值(牌.打出费用); return v === 'X' ? 0 : v; }
+      case '灵值': return 牌.灵值 ?? 0;
+      default: 求值报错(g, '印制.' + 属性, '没有这个印制属性'); return undefined;
+    }
+  }
+  if (是快照(值)) {
+    const 快 = 值 as unknown as Record<string, unknown>;
+    if (属性 in 快) return 快[属性];
+  }
+  const 活 = 是物件(值) ? 值 : null;
+  switch (属性) {
+    case '武力': case '体力上限': case '名称': case '类别': case '副类别': case '超类别': case '势力': case '关键词': {
+      if (!活) { const 快 = 值 as unknown as Record<string, unknown>; return 快[属性]; }
+      const f = 层读取上限 === undefined ? 计算特征(g, 活) : 计算到层(g, 活, 层读取上限);
+      switch (属性) {
+        case '武力': return f.武力;
+        case '体力上限': return f.体力上限;
+        case '名称': return f.名称;
+        case '类别': return f.类别;
+        case '副类别': return f.副类别;
+        case '超类别': return f.超类别;
+        case '势力': return f.势力 ?? [];
+        default: return 关键词名们(f.关键词);
+      }
+    }
+    case '全名': return 牌.全名;
+    case '称号': return 牌.称号 ?? '';
+    case '打出费用': { const v = 牌面费用值(牌.打出费用); return v === 'X' ? 0 : v; }
+    case '灵值': return 活 ? (活.区域 === '战场' ? (活.标记['灵值']?.数量 ?? 0) : (牌.灵值 ?? 0)) : (值 as LKI).标记['灵值']?.数量 ?? 0;
+    case '伤害': return 活 ? 活.damage : (值 as LKI).damage;
+    case '已横置': return 活 ? 活.tapped : (值 as LKI).tapped;
+    case '操控者': return 活 ? 有效控制器(g, 活) : (值 as LKI).操控者;
+    case '拥有者': case 'owner': return 活 ? 活.owner : (值 as LKI).拥有者;
+    case '区域': return 活 ? 活.区域 : (值 as LKI).区域;
+    case '阵地': return 活 ? 活.阵地 : (值 as LKI).阵地;
+    case '面': return 活 ? 活.面 : (值 as LKI).面;
+    case '时间印记': return 活 ? 活.时间印记 : (值 as LKI).时间印记;
+    case '标记': return 活 ? 活.标记 : (值 as LKI).标记;
+    case '所附属': return 活 ? g.战场.find((x) => x.iid === 活.附属在) : undefined;
+    case '所佩带': return 活 ? g.战场.find((x) => x.iid === 活.佩带在) : undefined;
+    case '附属于': return 活 ? g.战场.find((x) => x.附属在 === 活.iid) : undefined;
+    case '佩带于': return 活 ? g.战场.find((x) => x.佩带在 === 活.iid) : undefined;
+    case '相对阵地为空': {
+      const 控 = 活 ? 有效控制器(g, 活) : (值 as LKI).操控者;
+      const 阵 = 活 ? 活.阵地 : (值 as LKI).阵地;
+      const 区 = 活 ? 活.区域 : (值 as LKI).区域;
+      if (区 !== '战场' || !阵) return true;
+      const 对 = 相对阵地(阵);
+      return !对 || !g.players[(控 + 1) % g.players.length]!.阵地[对];
+    }
+    default: {
+      const 原始 = (值 as unknown as Record<string, unknown>)[属性];
+      if (原始 !== undefined) return 原始;
+      求值报错(g, '物件.' + 属性, '没有这个属性');
+      return undefined;
+    }
+  }
+}
+
+/** 查名：原始字段 → 中文派生别名 → 印制值。值可以是物件/快照/牌面/玩家/游戏状态/普通对象。 */
+export function 查名(g: GameState, 值: unknown, 名: string, 印制 = false): unknown {
+  if (值 === undefined || 值 === null) { 求值报错(g, 名, '上一段是空'); return undefined; }
+  if (typeof 值 === 'number') return 求玩家属性(g, 值, 名);
+  if (是游戏状态(值)) return 求游戏状态属性(g, 名);
+  if (是物件(值) || 是快照(值)) return 求物件属性(g, 值, 名, 印制);
+  if (是牌面(值)) {
+    const 牌 = 值 as unknown as Record<string, unknown>;
+    if (名 in 牌) return 牌[名];
+    求值报错(g, '牌面.' + 名, '没有这个字段');
+    return undefined;
+  }
+  if (Array.isArray(值)) return 值.flatMap((x) => 查名(g, x, 名, 印制));
+  if (typeof 值 === 'object') {
+    const 记 = 值 as Record<string, unknown>;
+    if (名 in 记) return 记[名];
+    求值报错(g, 名, '没有这个字段');
+    return undefined;
+  }
+  求值报错(g, 名, '这个值不能取属性');
+  return undefined;
+}
+
+/** 走路径：逐段查名；中途遇到数组时，后续段对每个元素展开，结果拼平。 */
+export function 走路径(g: GameState, 值: unknown, 段们: 求值路径 | undefined, 印制 = false): unknown {
+  let 当前 = 值;
+  for (const 段 of 段列(段们)) 当前 = 查名(g, 当前, 段, 印制);
+  return 当前;
+}
+
+function 求根(g: GameState, scope: 求值作用域, 根: string, 参数: unknown, 属性: 求值路径 | undefined, 印制: boolean): unknown {
+  const 源 = scope.来源 ?? scope.项?.来源 ?? scope.项?.card ?? null;
+  switch (根) {
+    case '事件': {
+      const 事件 = scope.事件 ?? scope.项?.事件;
+      if (!事件) { 求值报错(g, '事件', '当前没有事件'); return undefined; }
+      return 走路径(g, 走路径(g, 事件, 参数 as 求值路径), 属性, 印制);
+    }
+    case '堆叠项': return 走路径(g, 走路径(g, scope.项, 参数 as 求值路径), 属性, 印制);
+    case '目标': {
+      const 槽 = scope.项?.目标槽;
+      if (!槽) { 求值报错(g, '目标', '当前项没有目标槽'); return undefined; }
+      const 段 = 段列(参数 as 求值路径);
+      if (!段.length) { 求值报错(g, '目标', '没有指定目标槽名'); return undefined; }
+      const 值 = 槽[段[0]!];
+      return 走路径(g, 走路径(g, 值, 段.slice(1)), 属性, 印制);
+    }
+    case '自身': case '来源': return 走路径(g, 走路径(g, 源, 参数 as 求值路径), 属性, 印制);
+    case '记忆': {
+      const 记 = scope.项?.记忆 ?? scope.来源?.记忆;
+      const 值 = 记 ? (Array.isArray(参数) ? 参数 : [参数]).reduce<unknown>((a, k) => (a as Record<string, unknown> | undefined)?.[String(k)], 记) : undefined;
+      return 走路径(g, 值, 属性, 印制);
+    }
+    case '游戏状态': return 走路径(g, 走路径(g, g, 参数 as 求值路径), 属性, 印制);
+    case '玩家': {
+      let 座位: number | undefined;
+      if (参数 === '你') 座位 = scope.控制器;
+      else if (参数 === '对手') 座位 = g.players.find((p) => p.index !== scope.控制器)?.index;
+      else if (typeof 参数 === 'number') 座位 = 参数;
+      else if (scope.解析受方) { const 们 = scope.解析受方(参数).filter((x): x is number => typeof x === 'number'); 座位 = 们[0]; }
+      if (座位 === undefined) { 求值报错(g, '玩家', '解析不出玩家'); return undefined; }
+      return 走路径(g, 座位, 属性, 印制);
+    }
+    case '任一对手': {
+      const 们 = g.players.filter((p) => p.index !== scope.控制器).map((p) => p.index);
+      return 走路径(g, 们, 参数 as 求值路径, 印制);
+    }
+    case '相对': {
+      if (!scope.解析受方) { 求值报错(g, '相对', '没有受方解析器'); return undefined; }
+      const 锚 = scope.解析受方(参数).find((x): x is Obj => typeof x !== 'number');
+      if (!锚 || !锚.阵地) { 求值报错(g, '相对', '锚点没有阵地'); return undefined; }
+      const 对 = 相对阵地(锚.阵地);
+      const 敌 = (有效控制器(g, 锚) + 1) % g.players.length;
+      const 值 = 对 ? g.players[敌]!.阵地[对] : null;
+      return 走路径(g, 值, 属性, 印制);
+    }
+    default: 求值报错(g, 根, '未知的根'); return undefined;
+  }
+}
+
+/**
+ * 层计算期间读武力/体力上限时的“读取上限”：
+ * 按 613.4a-d 的顺序计算 7a/7b/7c/7d，层里的表达式引用数值特征时
+ * 读当前层之前的状态，避免在 7c 里引用自身数值时递归。
+ */
+let 层读取上限: number | undefined;
+
+function 层数值(g: GameState, 来源: Obj | null, v: unknown, 说明: string): number | undefined {
+  const 旧 = 层读取上限;
+  层读取上限 = Math.max(0, 当前上限层() - 1);
+  try {
+    const 结果 = 求值(g, { 控制器: 来源 ? 有效控制器(g, 来源) : 0, 来源 }, v as never);
+    if (typeof 结果 !== 'number') { g.log.push({ 段: [{ 文: '[T' + g.turn + '] [层] ' + 说明 + '：结果不是数字' }], 标记: null }); return undefined; }
+    return 结果;
+  } finally {
+    层读取上限 = 旧;
+  }
+}
+
+
+/** 统一求值：一门表达式，所有槽位共用。失败返回 undefined 并记录，不返回 0 兜底。 */
+export function 求值(g: GameState, scope: 求值作用域, 表达式: 值表达式 | Value | 条件值): 求值结果 {
+  if (表达式 === undefined || 表达式 === null) return undefined;
+  if (typeof 表达式 === 'number' || typeof 表达式 === 'boolean') return 表达式;
+  if (typeof 表达式 === 'string') {
+    if (表达式 === 'X') return scope.项?.宣告X ?? 0;
+    if (表达式 === '你') return scope.控制器;
+    if (表达式 === '对手') return g.players.find((p) => p.index !== scope.控制器)?.index;
+    if (表达式 === '自身') return scope.项?.来源 ?? scope.项?.card ?? null;
+    return 表达式;
+  }
+  if (Array.isArray(表达式)) return 表达式;
+  if (typeof 表达式 !== 'object') { 求值报错(g, String(表达式), '不是表达式'); return undefined; }
+  const e = 表达式 as Record<string, unknown>;
+  if ('数' in e) {
+    const st = e as unknown as { 数: Selector; 操作?: string; 取?: 求值路径; 印制?: boolean };
+    const 来源 = scope.项?.来源 ?? scope.项?.card ?? null;
+    const 池: Obj[] = [...g.战场];
+    for (const p of g.players) 池.push(...p.hand, ...p.graveyard, ...p.library);
+    池.push(...g.放逐区);
+    const 候 = 池.filter((x) => 符合选择器(g, x, st.数, 来源, scope.控制器, 计算特征(g, x)));
+    const 值们: unknown[] = [];
+    for (const o of 候) {
+      if (st.取 === undefined) { 值们.push(o); continue; }
+      const 值 = 走路径(g, o, st.取, st.印制);
+      // 取到的是集合（例如「势力」是数组）时按元素展开：
+      // 105.2c 多势力物件包含的每种势力分别计入；105.2b/105.4 无势力（中立）不计数。
+      if (Array.isArray(值)) 值们.push(...值.filter((x) => x !== null && x !== undefined && x !== ''));
+      else if (值 !== null && 值 !== undefined && 值 !== '') 值们.push(值);
+    }
+    const 操作 = st.操作 ?? '数量';
+    if (操作 === '数量') return 值们.length;
+    if (操作 === '不同值') return new Set(值们.map(String)).size;
+    const 数们 = 值们.filter((x): x is number => typeof x === 'number');
+    if (操作 === '合计') return 数们.reduce((a, b) => a + b, 0);
+    if (操作 === '最大') return 数们.length ? Math.max(...数们) : undefined;
+    if (操作 === '最小') return 数们.length ? Math.min(...数们) : undefined;
+    求值报错(g, '数', '未知的统计操作 ' + 操作);
+    return undefined;
+  }
+  if ('历史' in e) {
+    const 条 = e['历史'] as 历史查询;
+    const 事件们 = 历史事件们(g, 条, undefined, scope.控制器);
+    const 操作 = (条 as unknown as Record<string, unknown>)['操作'] ?? '数量';
     if (操作 === '数量') return 事件们.length;
-    if (操作 === '合计' || (条 as Record<string, unknown>)['取'] === '事件量') return 历史合计(事件们);
-    return 0;
+    if (操作 === '合计' || (条 as unknown as Record<string, unknown>)['取'] === '事件量') return 历史合计(事件们);
+    求值报错(g, '历史', '未知的历史操作 ' + String(操作));
+    return undefined;
   }
-    if ('乘以' in o) return 层值(o['乘以'], 来源, g) * Number(o['系数'] ?? 0);
-    if ('加' in o) return 层值(o['加'], 来源, g) + Number(o['值'] ?? 0);
-  if ('自身' in o) {
-    if (!来源) return 0;
-    const 路径 = Array.isArray(o['自身']) ? o['自身'] : [String(o['自身'])];
-    if (!路径.length) return 0;
-    const 首 = String(路径[0]);
-    if (首 === '伤害') return 来源.damage;
-        if (首 === '体力上限' || 首 === '武力') {
-      if (!g) return 0;
-      const f = 计算到层(g, 来源, Math.max(0, 当前上限层() - 1));
-      return 首 === '体力上限' ? f.体力上限 : f.武力;
-    }
-    if (首 === '操控者') return g ? 有效控制器(g, 来源) : 来源.操控者;
-    if (首 === 'owner' || 首 === '拥有者') return 来源.owner;
-    if (首 === '灵值') return 来源.区域 === '战场' ? (来源.标记['灵值']?.数量 ?? 0) : (来源.def.灵值 ?? 0);
-    if (首 === '已横置') return 来源.tapped ? 1 : 0;
-    let 当前: unknown = 来源;
-    for (const 键 of 路径) {
-      if (当前 === null || typeof 当前 !== 'object') return 0;
-      当前 = (当前 as Record<string, unknown>)[String(键)];
-    }
-    return typeof 当前 === 'number' ? 当前 : 0;
+  if ('乘以' in e) {
+    const 值 = 求值(g, scope, e['乘以'] as 值表达式);
+    const 数 = typeof 值 === 'number' ? 值 : undefined;
+    if (数 === undefined) { 求值报错(g, '乘以', '左侧不是数字'); return undefined; }
+    return 数 * Number(e['系数'] ?? 0);
   }
-  return 0;
+  if ('加' in e) {
+    const 值 = 求值(g, scope, e['加'] as 值表达式);
+    const 数 = typeof 值 === 'number' ? 值 : undefined;
+    if (数 === undefined) { 求值报错(g, '加', '左侧不是数字'); return undefined; }
+    return 数 + Number(e['值'] ?? 0);
+  }
+  const 根名 = ['事件','堆叠项','目标','自身','来源','记忆','游戏状态','玩家','任一对手','相对'].find((k) => k in e);
+  if (!根名) { 求值报错(g, JSON.stringify(e).slice(0, 60), '不是可识别的表达式'); return undefined; }
+  return 求根(g, scope, 根名, e[根名], e['属性'] as 求值路径 | undefined, e['印制'] === true);
 }
 
 
 
-function 层统计值(g: GameState, 来源: Obj | null, st: { 数: Selector; 操作?: string; 取?: 筛选属性 }): number {
-  const 池: Obj[] = [...g.战场];
-  for (const p of g.players) 池.push(...p.hand, ...p.graveyard, ...p.library);
-  池.push(...g.放逐区);
-  const 候 = 池.filter((x) => 符合选择器(g, x, st.数, 来源, 来源?.操控者 ?? 0, undefined as never));
-  const 值们: (string | number)[] = [];
-  for (const o of 候) if (st.取) 值们.push(...取印制值(o, st.取));
-  if ((st.操作 ?? '数量') === '数量') return 值们.length;
-  if (st.操作 === '不同值') return new Set(值们.filter((x) => x !== null && x !== undefined).map(String)).size;
-  const 数们 = 值们.filter((x): x is number => typeof x === 'number');
-  if (st.操作 === '合计') return 数们.reduce((a, b) => a + b, 0);
-  if (st.操作 === '最大') return 数们.length ? Math.max(...数们) : 0;
-  return 数们.length ? Math.min(...数们) : 0;
-}
 
-function 符合选择器的物件数(g: GameState, 来源: Obj | null, sel: Selector): number {
-  const 池: Obj[] = [...g.战场];
-  for (const p of g.players) 池.push(...p.hand, ...p.graveyard, ...p.library);
-  池.push(...g.放逐区);
-    return 池.filter((x) => 符合选择器(g, x, sel, 来源, 来源?.操控者 ?? 0, undefined as never)).length;
-}
+
+
 
 export interface 特征 {
   名称: string;
@@ -282,13 +527,13 @@ export const 关键词解析表: Record<string, (n: number | Value) => Ability> 
     射击: (n) => ({
     种类: '启动式', 时机: '通常', 费用: [{ 操作: '横置', 目标: '自身' }],
     标签: '射击' + String(n) + '：对目标斜对单位造成 ' + String(n) + ' 点伤害',
-    目标: [{ 目标名: 't', 数量: { 最小: 1, 最大: 1 }, 选择: { 筛选: [{ 属性: '区域', 值: '战场' }, { 属性: '种类', 值: '单位' }, { 属性: '关系', 值: '斜对' }] } }],
+    目标: { 槽: [{ 目标名: 't', 数量: { 最小: 1, 最大: 1 }, 选择: { 筛选: [{ 属性: '区域', 值: '战场' }, { 属性: '种类', 值: '单位' }, { 属性: '关系', 值: '斜对' }] } }] },
     效应: [{ 操作: '伤害', 来源: '自身', 事件: [{ 受方: { 目标: 't' }, 点数: n }] }],
   } as unknown as Ability),
     佩带: (n) => ({
     种类: '启动式', 时机: '通常', 费用: [{ 操作: '支付', 点数: { 最小: n as number, 最大: n as number } }],
     标签: '佩带' + n + '：佩带在由你操控的目标单位上',
-    目标: [{ 目标名: 't', 数量: { 最小: 1, 最大: 1 }, 选择: { 筛选: [{ 属性: '区域', 值: '战场' }, { 属性: '种类', 值: '单位' }, { 属性: '操控者', 值: '你' }] } }],
+    目标: { 槽: [{ 目标名: 't', 数量: { 最小: 1, 最大: 1 }, 选择: { 筛选: [{ 属性: '区域', 值: '战场' }, { 属性: '种类', 值: '单位' }, { 属性: '操控者', 值: '你' }] } }] },
     效应: [{ 操作: '原生', 模块: '佩带' }],
   } as unknown as Ability),
       突击: (n) => ({
@@ -396,13 +641,22 @@ export function 解析能力(ab: Ability): Ability {
 
 
 
+/** 把关键词条目的数值（可能是动态 Value）在指定物件上求成数字。 */
+export function 关键词能力解(g: GameState, o: Obj, k: 关键词能力条目): 关键词能力 {
+  const 值 = k.数值;
+  return { 名称: k.名称,
+    ...(值 !== undefined ? { 数值: typeof 值 === 'number' ? 值 : (层数值(g, o, 值, '关键词数值') ?? 0) } : {}),
+    ...(k.特征 !== undefined ? { 特征: k.特征 } : {}) };
+}
+
+
 export function 关键词数值(g: GameState, o: Obj, 名: string): number {
-    const abs = (o.def.能力?.能力 ?? []) as { 名称?: string; 数值?: number }[];
+    const abs = (o.def.能力?.能力 ?? []) as { 名称?: string; 数值?: number | Value }[];
   const 印 = abs.find((ab) => ab.名称 === 名)?.数值;
-  if (印 !== undefined) return 印;
+  if (印 !== undefined) return typeof 印 === 'number' ? 印 : (层数值(g, o, 印, '关键词数值') ?? 0);
       if (o.区域 !== '战场') return 0;
   for (const k of 计算特征(g, o).关键词) {
-    if (k.名称 === 名) return typeof k.数值 === 'number' ? k.数值 : (k.数值 !== undefined ? 层值(k.数值, o, g) : 0);
+    if (k.名称 === 名) return typeof k.数值 === 'number' ? k.数值 : (k.数值 !== undefined ? (层数值(g, o, k.数值, '关键词数值') ?? 0) : 0);
         if (k.名称.startsWith(名)) { const n = Number(k.名称.slice(名.length)); if (Number.isFinite(n)) return n; }
   }
   return 0;
@@ -640,8 +894,19 @@ function 匹配(g: GameState, c: 候选效应, o: Obj, f: 特征, 判断?: 条�
 export type 条件判断 = (c: unknown) => boolean;
 
 
+let 静态条件求值: ((g: GameState, 来源: Obj, 条件: unknown) => boolean) | null = null;
+
+/** 引擎启动时注入“条件求值”，复用触发式/启动式那套判断，避免两份实现。 */
+export function 设置静态条件求值(fn: (g: GameState, 来源: Obj, 条件: unknown) => boolean): void {
+  静态条件求值 = fn;
+}
+
 function 条件成立(g: GameState, o: Obj, 条件: unknown, 来源: Obj | null, 判断?: 条件判断): boolean {
-  return 判断 ? 判断(条件) : true;
+  if (判断) return 判断(条件);
+  if (条件 === undefined || 条件 === null) return true;
+  const 源 = 来源 ?? o;
+  if (静态条件求值) return 静态条件求值(g, 源, 条件);
+  return true;   // 求值器尚未注入时保持旧行为
 }
 
 export function 无双名称(o: Obj): string | null {
@@ -1026,16 +1291,16 @@ function 计算特征内(g: GameState, o: Obj, 判断?: 条件判断, 上限层 
     }
   }
   if (上限层 < 7) return f;       for (const c of 适用('层7a', (x) => x.层.定义武力 !== undefined || x.层.定义体力 !== undefined)) {
-    if (c.层.定义武力 !== undefined) f.武力 = 层值(c.层.定义武力, o, g);
-    if (c.层.定义体力 !== undefined) f.体力上限 = 层值(c.层.定义体力, o, g);
+    if (c.层.定义武力 !== undefined) { const v = 层数值(g, c.来源 ?? o, c.层.定义武力, '定义武力'); if (v !== undefined) f.武力 = v; }
+    if (c.层.定义体力 !== undefined) { const v = 层数值(g, c.来源 ?? o, c.层.定义体力, '定义体力'); if (v !== undefined) f.体力上限 = v; }
   }
     for (const c of 适用('层7b', (x) => x.层.设定武力 !== undefined || x.层.设定体力 !== undefined)) {
-    if (c.层.设定武力 !== undefined) f.武力 = typeof c.层.设定武力 === 'number' ? c.层.设定武力 : 0;
-    if (c.层.设定体力 !== undefined) f.体力上限 = typeof c.层.设定体力 === 'number' ? c.层.设定体力 : 0;
+    if (c.层.设定武力 !== undefined) { const v = typeof c.层.设定武力 === 'number' ? c.层.设定武力 : 层数值(g, c.来源 ?? o, c.层.设定武力, '设定武力'); if (v !== undefined) f.武力 = v; }
+    if (c.层.设定体力 !== undefined) { const v = typeof c.层.设定体力 === 'number' ? c.层.设定体力 : 层数值(g, c.来源 ?? o, c.层.设定体力, '设定体力'); if (v !== undefined) f.体力上限 = v; }
   }
     for (const c of 适用('层7c', (x) => x.层.增减武力 !== undefined || x.层.增减体力 !== undefined)) {
-        f.武力 += 层值(c.层.增减武力 ?? 0, c.来源, g);
-    f.体力上限 += 层值(c.层.增减体力 ?? 0, c.来源, g);
+        { const v = 层数值(g, c.来源 ?? o, c.层.增减武力 ?? 0, '增减武力'); if (v !== undefined) f.武力 += v; }
+    { const v = 层数值(g, c.来源 ?? o, c.层.增减体力 ?? 0, '增减体力'); if (v !== undefined) f.体力上限 += v; }
   }
     for (const c of 适用('层7d', (x) => x.层.交换武力体力 === true)) {
     const t = f.武力; f.武力 = f.体力上限; f.体力上限 = t;

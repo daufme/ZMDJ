@@ -49,7 +49,8 @@ export type 费用步 =
   
   | { 操作: '移动'; 目标: RecipientRef; 去处: '牌库顶' | '手牌' | '墓地' | '放逐区' }
   
-| { 操作: '设面'; 目标: RecipientRef; 面: '明置' | '暗置' }
+| { 操作: '明置'; 目标: RecipientRef }
+| { 操作: '暗置'; 目标: RecipientRef }
   | { 操作: '设'; 目标: RecipientRef; 属性: string; 值: 条件值 }
   
   | { 操作: '提供'; 点数: number; 为?: 支付筛选 };
@@ -179,21 +180,69 @@ export interface TargetSpec {
 export type 统计操作 = '数量' | '不同值' | '合计' | '最大' | '最小';
 export type 统计属性 = 筛选属性 | '手牌数' | '牌库数' | '墓地数' | '事件量' | '来源武力' | '受方武力';
 
+
+/**
+ * 求值表达式：一种语法，所有槽位共用。
+ *
+ * 设计要点：
+ * - 表达式本身只描述“怎么从作用域里取出一个值/物件/玩家/列表”，
+ *   不描述“这个值拿来干什么”；槽位负责结果形状（值、受方、选择器、数量）。
+ * - 路径是数组，逐段往下走，支持“对象属性的属性”；
+ *   中途遇到数组时，后续段逐个元素展开，结果拼成数组。
+ * - 段名按“原始字段 → 中文派生别名 → 印制值”查找；
+ *   数据对象（事件、CardDef、LKI、StackItem、记忆）的字段本来就是中文，可直接访问。
+ * - 字段名全部在运行时解析，加新引用不需要改引擎、不需要为新字段补分支。
+ */
+export type 求值路径 = string | string[];
+
+
+/** 路径表达式：恰好一个根，根之后可继续用 属性 往下取，印制 表示读牌面值。 */
+export type 路径表达式 =
+  | { 事件: 求值路径; 属性?: 求值路径; 印制?: boolean }
+  | { 堆叠项: 求值路径; 属性?: 求值路径; 印制?: boolean }
+  | { 目标: 求值路径; 属性?: 求值路径; 印制?: boolean }
+  | { 自身: 求值路径; 属性?: 求值路径; 印制?: boolean }
+  | { 来源: 求值路径; 属性?: 求值路径; 印制?: boolean }
+  | { 记忆: 求值路径; 属性?: 求值路径; 印制?: boolean }
+  | { 游戏状态: 求值路径; 属性?: 求值路径; 印制?: boolean }
+  | { 玩家: '你' | '对手' | number | RecipientRef; 属性?: 求值路径; 印制?: boolean }
+  | { 任一对手: 求值路径; 属性?: 求值路径; 印制?: boolean }
+  | { 相对: RecipientRef; 属性?: 求值路径; 印制?: boolean };
+
+
+/** 运算表达式：子表达式仍是表达式，可任意嵌套。 */
+export type 运算表达式 =
+  | { 数: Selector; 操作?: 统计操作; 取?: 求值路径; 印制?: boolean }
+  | { 历史: 历史查询 }
+  | { 乘以: 值表达式; 系数: number }
+  | { 加: 值表达式; 值: number };
+
+
+/** 值表达式：字面量、路径、运算，三门合一。 */
+export type 值表达式 = number | boolean | string | 路径表达式 | 运算表达式;
+
+
+/** 受方表达式：受方槽和值槽共用同一门表达式，槽位只校验结果形状。 */
+export type 受方表达式 = RecipientRef | 路径表达式;
+
+
 export type Value =
   
   | 'X'
   | number
   
-  | { 事件: string; 属性?: 筛选属性 }
+  | { 事件: string | string[]; 属性?: string | string[]; 印制?: boolean }
   
-  | { 游戏状态: string; 属性?: string | string[] }
+  | { 游戏状态: string | string[]; 属性?: string | string[]; 印制?: boolean }
   
-  | { 堆叠项: string | string[]; 属性?: string | string[] }
+  | { 堆叠项: string | string[]; 属性?: string | string[]; 印制?: boolean }
   | { player: '你'; stat: '体力' | '体力上限' | '手牌数' }
   
   | { 任一对手: '体力' | '体力上限' | '手牌数' }
   
-  | { 自身: string | string[] }
+  | { 玩家: '你' | '对手' | number; 属性: string | string[]; 印制?: boolean }
+
+  | { 自身: string | string[]; 属性?: string | string[]; 印制?: boolean }
     
     | { 乘以: Value; 系数: number }
   
@@ -597,8 +646,9 @@ export type 模式数量 = number | { 最小: number; 最大: number };
 
 export interface ModeSpec {
   选几项: 模式数量;
+  /** 玩家可以宣告“不选择任何模式”，能力不进入堆叠。 */
+  可选?: true | { 标签?: string };
   
-  宣告于: '进堆叠时';
   
   可重复?: boolean;
   记忆?: { 记忆范围: '自身'; 记忆键: string; 禁止重复: true };

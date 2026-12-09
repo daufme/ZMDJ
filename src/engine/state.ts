@@ -249,9 +249,7 @@ export interface 触发事件 {
 
 export interface StackItem {
   
-  待放战场?: Obj[];
   
-  待放战场控?: number;
   id: number;
   
   待完成?: boolean;
@@ -267,20 +265,16 @@ export interface StackItem {
   
   步骤目标槽?: Record<string, Obj | number>;
   
-  子步?: { 步: number; 子: number };
   目标槽?: Record<string, (Obj | number | { 堆叠项: number })[] | Obj | number | { 堆叠项: number }>;
   
   目标实例?: Map<Obj, number>;
   
   目标已派发?: Set<string>;
   
-  本次选择?: (Obj | number | string)[];
   
   产物?: unknown;
   
-  重复轮?: Record<number, number>;
   
-  本次支付源?: number[];
   
   待定目标?: TargetSpec[];
   chosenSlot?: 阵地;
@@ -303,8 +297,6 @@ export interface StackItem {
   
   当前模式?: number;
   
-  观星已问顶?: boolean;
-  观星已问底?: boolean;
   steps: import('./types.js').ResolveStep[];
   
   暂存?: Obj[];
@@ -313,36 +305,22 @@ export interface StackItem {
   
   判定主?: number;
   
-  步骤游标?: number;
-  
-  已开始?: boolean;
-  
     
     上一步生效?: boolean;
   
-  可选结果?: Record<string, boolean>;
   
-  可选当前?: { 结果: string; 结束: number };
   
-  改目标?: { 栈id: number; 索引: number };
   
   记忆?: Record<string, unknown>;
   
-  复制已选?: boolean;
   
-  复制效应?: string;
   
-  复制已用?: string[];
   
   复制令符?: boolean;
   
   目标规格?: import('./types.js').TargetSpec[];
   
-  伤害替代序?: string[];
 
-  事件替代序?: string[];
-
-  进场位们?: string[];
   待选择?:
   
   | { 类型: '查看'; 标签: string;
@@ -417,6 +395,19 @@ export interface 战斗上下文 {
     | { 种类: '阵地'; 玩家: number; 阵地: 阵地 };
 }
 
+export interface 日志段 {
+  文: string;
+  /** 样式名，由写日志的人决定；客户端只做 名字→class 的映射。 */
+  类?: string;
+  /** 玩家号；服务端按座位转成 我/对手 样式后再下发。 */
+  玩家?: number;
+}
+
+export interface 日志行 {
+  段: 日志段[];
+  标记?: { 类型?: string; 玩家?: number } | null;
+}
+
 export interface GameState {
   
   放逐直到?: { 来源iid: number; 卡iid: number }[];
@@ -467,9 +458,10 @@ export interface GameState {
   
   readonly 连续效应: readonly 连续效应[];
   turn: number;
-  log: string[];
+  log: 日志行[];
 
-  log标记?: ({ 类型?: string; 玩家?: number } | null)[];
+  /** 与 log 平行的富文本段；没有样式段的行是 null。 */
+  log段?: ({ 文: string; 牌?: true }[] | null)[];
   nextUid: number;
   nextIid: number;
   nextStackId: number;
